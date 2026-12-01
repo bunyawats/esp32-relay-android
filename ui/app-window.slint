@@ -1,0 +1,26 @@
+import { VerticalBox } from "std-widgets.slint";
+
+export component AppWindow inherits Window {
+    title: "ESP32 Relay";
+    preferred-width: 360px;
+    preferred-height: 640px;
+
+    // Shown until the first status message arrives (milestone 3).
+    in property <string> status-text: "Status: unknown";
+
+    // Android draws the app edge-to-edge, so keep content out of the status and navigation bars.
+    VerticalBox {
+        padding-top: root.safe-area-insets.top + 12px;
+        padding-bottom: root.safe-area-insets.bottom + 12px;
+        padding-left: root.safe-area-insets.left + 12px;
+        padding-right: root.safe-area-insets.right + 12px;
+        alignment: start;
+        Text {
+            text: "ESP32 Relay";
+            font-size: 24px;
+            font-weight: 700;
+        }
+        Text {
+            text: root.status-text;
+        }    }
+}

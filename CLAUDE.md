@@ -1,0 +1,180 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Project
+
+Android app, written **entirely in Rust** (no Kotlin/Java source), that controls the user's ESP32
+relay board over MQTT. The firmware lives in the sibling repo
+[`bunyawats/esp32-mqtt-4-relay`](https://github.com/bunyawats/esp32-mqtt-4-relay) and is the
+source of truth for the MQTT contract below. If the two disagree, check that repo's README and
+`src/main.rs` before changing anything here.
+
+Local checkout: `../esp32_mqtt_4_relay` (underscores, unlike the GitHub name). The relevant code
+in its `src/main.rs` is `publish_status`, `parse_relay_topic` and `HEARTBEAT_SECS`.
+
+**Current status:** milestone 1 done: the Slint window runs on the phone (vivo V2610, Android 17).
+Next is milestone 2 (`src/protocol.rs`). Git repo on `main`, no remote yet.
+
+Development machine: macOS (Mac mini, Apple Silicon). Target: a physical Android phone (arm64)
+over USB/adb. The emulator is optional.
+
+## Stack
+
+- **UI:** [Slint](https://slint.dev) with its Android backend (`android-activity`). The UI is
+  declared in `.slint` markup and rendered natively, with no WebView.
+- **MQTT:** `rumqttc` (async, tokio) with the `use-rustls` feature. Never pull in OpenSSL, which is
+  painful to cross-compile for Android.
+- **Async:** `tokio` multi-thread runtime, running on its own thread next to the Slint event loop.
+- **JSON:** `serde` + `serde_json` for the status payload.
+- **Packaging:** `cargo-apk` first. If it causes trouble, try `xbuild` (`x build --platform android`).
+- Slint's Android backend feature (and `android-activity`) does not compile for a macOS host. Put it
+  under `[target.'cfg(target_os = "android")'.dependencies]` and put `android_main` behind
+  `#[cfg(target_os = "android")]`, or host `cargo test` will fail to build.
+- Android draws the app edge-to-edge (target SDK 35), so pad top-level layouts with the `Window`'s
+  `safe-area-insets`. On this phone the insets only arrive after the first frame.
+- The crate is a `cdylib` with an `android_main(app: slint::android::AndroidApp)` entry point.
+
+Slint renames its Android feature between releases (`backend-android-activity-05`, `-06`, ...).
+Before editing `Cargo.toml`, check the current name in the Slint docs for the version you use.
+
+## MQTT contract (from the firmware)
+
+| Direction | Topic | Payload |
+|---|---|---|
+| App → board | `esp32/relay/<n>` (n = 1..2) | `on` \| `off` \| `toggle` |
+| Board → app | `esp32/relay_status` | JSON, see below |
+
+```json
+{"relays":["on","off"],"relay":1,"reason":"switch_on"}
+{"relays":["on","off"],"relay":null,"reason":"heartbeat"}
+```
+
+- `relay` is `null` for `heartbeat`, `connected` and `rejected_invalid_relay`, and the relay
+  number for `switch_*` and `rejected_invalid_command`. Parse it as `Option<u8>`.
+- `relays[i]` is the state of relay `i+1`. Treat the array length as the relay count; don't
+  hardcode 2.
+- `reason` is one of `switch_on`, `switch_off`, `switch_toggle`, `connected`, `heartbeat`,
+  `rejected_invalid_relay`, `rejected_invalid_command`. Show the two `rejected_*` reasons to the
+  user, e.g. as a toast or error line.
+- Status is published after every command, on every (re)connect of the board, and **every 30s as
+  a heartbeat**. It is **not retained**, and there is **no Last Will**. Consequences:
+  - On app start, show relay state as "unknown" until the first status arrives (up to ~30s).
+  - Mark the board **offline** if no status has arrived for more than 70s.
+  - Don't optimistically flip a switch in the UI. Wait for the status echo.
+- Topic names come from the firmware's `cfg.toml` (`topic_relay_prefix`, `topic_status`). Keep them
+  configurable here as well, with these values as defaults.
+- Status is published at **QoS 1** (at least once), so duplicates can arrive. Each message is a
+  full snapshot, so applying it twice is harmless.
+- The firmware subscribes to `<topic_relay_prefix>/+`. A relay number outside `1..=relays.len()`
+  gets `rejected_invalid_relay`, so only build command topics for known relays. Don't show relay
+  buttons until the first status has told you how many relays there are.
+- The firmware trims whitespace from command payloads before matching `on`/`off`/`toggle`.
+- `topic_status` must **not** be under `topic_relay_prefix/`, or the board receives its own status
+  messages. Validate this in the settings screen.
+- If the firmware later adds a retained status and a Last Will (planned), update this section and
+  simplify the online/offline logic.
+
+## Architecture
+
+- **Slint event loop (main thread):** owns the UI. Never block it.
+- **MQTT task (tokio):** owns the `rumqttc` `EventLoop` and calls `poll()` in a loop. On
+  `ConnAck` it (re)subscribes to the status topic; with a clean session, subscriptions are lost on
+  every reconnect. On errors it sleeps about 2s and keeps polling, which is how rumqttc reconnects.
+- **UI → MQTT:** Slint callbacks call `AsyncClient::try_publish` (non-blocking) or send over a
+  channel to the MQTT task.
+- **MQTT → UI:** parse the JSON in the MQTT task, then update the UI with
+  `slint::invoke_from_event_loop` through a `Weak<AppWindow>` handle.
+- **Offline watchdog:** a tokio interval (e.g. every 5s) compares the time since the last status
+  with the 70s threshold and updates an `online` property.
+- Keep protocol logic (topic building, payload parsing, the `Status` struct, the offline rule) in
+  a **platform-independent module** (e.g. `src/protocol.rs`) with no Slint or Android imports, so
+  it can be unit-tested on the Mac with plain `cargo test`.
+
+## Configuration
+
+Broker URL, port, client ID and topic names. Start with compile-time constants or a gitignored
+`cfg.toml` (same pattern as the firmware, via `toml-cfg`), with a `cfg.toml.example` committed.
+A later step can add a settings screen that persists to the app's internal storage
+(`AndroidApp::internal_data_path()`).
+
+Use a **unique client ID** per app install (e.g. append a random suffix). If the app reuses the
+firmware's client ID, the broker kicks one of them off.
+
+The firmware connects to the broker by `.local` mDNS hostname. Android's resolver may not resolve
+`.local` names from native code on every Android version. Test this first; if it fails, let the
+user enter an IP, or add mDNS discovery with the `mdns-sd` crate.
+
+## Android specifics
+
+- `INTERNET` permission is required. Set it under `[package.metadata.android]` in `Cargo.toml`.
+- Plain `mqtt://` (port 1883) is cleartext. If the connection fails silently, add a network
+  security config, or set `uses_cleartext_traffic = true` in the cargo-apk metadata.
+- The connection only lives while the app is in the foreground. A foreground Service would need a
+  Java class, which breaks the "Rust only" rule, so it is out of scope unless the user asks.
+- Handle lifecycle events (`Resume`/`Pause`). On resume, reconnect if needed and keep showing
+  "unknown" until fresh status arrives.
+
+## Build & run (macOS)
+
+One-time setup:
+
+```bash
+brew install --cask android-commandlinetools   # or install Android Studio
+# Installed on this Mac: platforms android-35/36, build-tools 34-36, NDK 30.0.16248370 (r30).
+# Use NDK r30 or newer. The prebuilt skia-binaries that Slint's Android renderer links need
+# `std::__ndk1::__hash_memory`, which r29 libc++ lacks: the app then installs but dies at launch
+# with `dlopen failed: cannot locate symbol "_ZNSt6__ndk113__hash_memoryEPKvm"`.
+# After switching NDKs, run `cargo clean --target aarch64-linux-android`.
+export ANDROID_HOME="$HOME/Library/Android/sdk"
+export ANDROID_NDK_ROOT="$ANDROID_HOME/ndk/30.0.16248370"
+export PATH="$ANDROID_HOME/platform-tools:$PATH"         # adb is not on PATH otherwise
+rustup target add aarch64-linux-android
+cargo install cargo-apk
+```
+
+Day to day:
+
+```bash
+cargo test                                         # host tests for src/protocol.rs
+cargo test protocol::                              # only the protocol module
+cargo test parses_heartbeat -- --nocapture         # one test by name, with output
+cargo clippy
+cargo apk run --target aarch64-linux-android --lib # build, install and launch on USB phone
+cargo apk build --target aarch64-linux-android --lib # APK only -> target/debug/apk/
+# `cargo apk run` tails logcat and never exits. In scripts, build, then:
+adb install -r target/debug/apk/esp32-relay-android.apk
+adb shell am start -n dev.bunyawat.esp32relay/android.app.NativeActivity
+adb logcat -s esp32relay:V RustStdoutStderr:V       # app logs (android_logger tag is `esp32relay`)
+```
+
+Use the normal stable toolchain. Don't copy the firmware's `esp` toolchain or its
+`.cargo/config.toml` into this repo.
+
+## Testing against the real board
+
+With the board online, watch traffic from the Mac while using the app:
+
+```bash
+mosquitto_sub -h <broker-host>.local -t 'esp32/#' -v
+mosquitto_pub -h <broker-host>.local -t esp32/relay/1 -m toggle   # app UI should update
+```
+
+For the global MQTT/broker troubleshooting skills, see the firmware repo's CLAUDE.md
+(`local-mqtt-broker`).
+
+## Milestones
+
+1. Scaffold: Slint window builds and runs on the phone (`cargo apk run`).
+2. `src/protocol.rs` + unit tests (status JSON parsing, topic building, offline rule).
+3. MQTT connect, subscribe to status, show relay states and online/offline.
+4. On/Off/Toggle buttons per relay; show rejections.
+5. Broker settings screen + persistence; resolve the `.local` question.
+6. (Optional, firmware repo) retained status + Last Will, then simplify the app.
+
+## Conventions
+
+- Rust only, idiomatic, with no `unwrap()` on network or parse paths. Surface errors in the UI or
+  logs.
+- `cargo clippy` and `cargo test` must pass before committing.
+- Keep this file up to date when the MQTT contract or the build steps change.

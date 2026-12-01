@@ -1,0 +1,38 @@
+[package]
+name = "esp32-relay-android"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+[lib]
+# cdylib: loaded by Android's NativeActivity. rlib: lets host tests and tests/ link the crate.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+slint = "1.19"
+log = "0.4"
+
+# Android-only: the android-activity backend and logcat logger don't build for a macOS host.
+[target.'cfg(target_os = "android")'.dependencies]
+slint = { version = "1.19", features = ["backend-android-activity-06"] }
+android_logger = "0.15"
+
+[build-dependencies]
+slint-build = "1.19"
+
+[package.metadata.android]
+package = "dev.bunyawat.esp32relay"
+build_targets = ["aarch64-linux-android"]
+
+[package.metadata.android.sdk]
+min_sdk_version = 26
+target_sdk_version = 35
+
+[[package.metadata.android.uses_permission]]
+name = "android.permission.INTERNET"
+
+[package.metadata.android.application]
+label = "ESP32 Relay"
+# The broker is plain mqtt:// on port 1883.
+uses_cleartext_traffic = true
