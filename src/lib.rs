@@ -4,11 +4,12 @@ pub mod protocol;
 
 use std::rc::Rc;
 
-use slint::{ModelRc, SharedString, VecModel};
+use rumqttc::{AsyncClient, QoS};
+use slint::{Model, ModelRc, SharedString, VecModel};
 
 use crate::config::{CONFIG, Settings};
 use crate::mqtt::{MqttEvent, MqttHandle};
-use crate::protocol::{Liveness, Status};
+use crate::protocol::{Command, Liveness, Reason, Status, Topics};
 
 slint::include_modules!();
 
@@ -17,7 +18,7 @@ slint::include_modules!();
 pub fn run() -> Result<(), slint::PlatformError> {
     let window = AppWindow::new()?;
 
-    // Keep the handle alive while the event loop runs (milestone 4 publishes through it).
+    // Keep the handle alive while the event loop runs.
     let _mqtt = match start_mqtt(&window) {
         Ok(handle) => Some(handle),
         Err(e) => {
@@ -40,9 +41,10 @@ fn start_mqtt(window: &AppWindow) -> Result<MqttHandle, String> {
         )
         .into(),
     );
+    let topics = settings.topics.clone();
 
     let weak = window.as_weak();
-    mqtt::spawn(settings, move |event| {
+    let handle = mqtt::spawn(settings, move |event| {
         let weak = weak.clone();
         // Runs on the MQTT thread; hand the update to the Slint event loop.
         let posted = slint::invoke_from_event_loop(move || {
@@ -54,7 +56,61 @@ fn start_mqtt(window: &AppWindow) -> Result<MqttHandle, String> {
             log::warn!("UI update dropped: {e}");
         }
     })
-    .map_err(|e| format!("Failed to start MQTT task: {e}"))
+    .map_err(|e| format!("Failed to start MQTT task: {e}"))?;
+
+    let client = handle.client.clone();
+    let weak = window.as_weak();
+    window.on_send_command(move |relay, command| {
+        if let Some(window) = weak.upgrade() {
+            send_command(&window, &client, &topics, relay, command);
+        }
+    });
+
+    Ok(handle)
+}
+
+/// Publishes a command without blocking the UI thread. The relay display only changes when the
+/// board's status echo arrives (no optimistic update).
+fn send_command(
+    window: &AppWindow,
+    client: &AsyncClient,
+    topics: &Topics,
+    relay: i32,
+    command: RelayCommand,
+) {
+    let command = match command {
+        RelayCommand::On => Command::On,
+        RelayCommand::Off => Command::Off,
+        RelayCommand::Toggle => Command::Toggle,
+    };
+    let relay_count = window.get_relays().row_count();
+    let topic = u8::try_from(relay)
+        .map_err(|_| format!("invalid relay number {relay}"))
+        .and_then(|relay| {
+            topics
+                .command_topic(relay, relay_count)
+                .map_err(|e| e.to_string())
+        });
+    let result = topic.and_then(|topic| {
+        client
+            .try_publish(&topic, QoS::AtLeastOnce, false, command.payload())
+            .map(|()| topic)
+            .map_err(|e| format!("could not send: {e}"))
+    });
+    match result {
+        Ok(topic) => {
+            log::info!("Published {command} to {topic}");
+            window.set_error_text(SharedString::new());
+            window.set_info_text(
+                format!("Sent {command} to relay {relay}, waiting for the board…").into(),
+            );
+        }
+        Err(e) => {
+            log::warn!("Command {command} for relay {relay} failed: {e}");
+            window.set_info_text(SharedString::new());
+            window.set_error_text(format!("Command failed: {e}").into());
+        }
+    }
 }
 
 fn apply_event(window: &AppWindow, event: MqttEvent) {
@@ -91,8 +147,16 @@ fn apply_status(window: &AppWindow, status: &Status) {
         })
         .collect();
     window.set_relays(ModelRc::from(Rc::new(VecModel::from(rows))));
+
     if let Some(message) = status.rejection_message() {
+        window.set_info_text(SharedString::new());
         window.set_error_text(message.into());
+    } else if matches!(
+        status.reason,
+        Reason::SwitchOn | Reason::SwitchOff | Reason::SwitchToggle
+    ) {
+        // The echo of a command (ours or anyone else's): nothing is pending any more.
+        window.set_info_text(SharedString::new());
     }
 }
 

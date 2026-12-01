@@ -13,10 +13,12 @@ source of truth for the MQTT contract below. If the two disagree, check that rep
 Local checkout: `../esp32_mqtt_4_relay` (underscores, unlike the GitHub name). The relevant code
 in its `src/main.rs` is `publish_status`, `parse_relay_topic` and `HEARTBEAT_SECS`.
 
-**Current status:** milestones 1-3 done. On the phone (vivo V2610, Android 17) the app connects to the
-broker, subscribes to status, and shows relay states and board online/offline. Next is milestone 4
-(On/Off/Toggle buttons). Lifecycle (Pause/Resume) isn't handled yet: when the phone locks, Android
-aborts the socket (`os error 103`) and rumqttc reconnects about 2s later.
+**Current status:** milestones 1-4 done. On the phone (vivo V2610, Android 17) the app connects to the
+broker, shows relay states and board online/offline, sends On/Off/Toggle per relay (buttons enabled
+only while the broker is connected and the board is online), and shows the board's rejections.
+Next is milestone 5 (settings screen + persistence). Lifecycle (Pause/Resume) isn't handled yet:
+when the phone locks, Android aborts the socket (`os error 103`) and rumqttc reconnects about 2s
+later.
 
 Code map: `src/protocol.rs` (pure contract, unit-tested), `src/config.rs` (`cfg.toml` via toml-cfg),
 `src/mqtt.rs` (tokio thread, rumqttc loop, liveness watchdog; reports `MqttEvent`s through a callback,

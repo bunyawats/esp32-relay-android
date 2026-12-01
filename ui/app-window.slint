@@ -1,9 +1,11 @@
-import { VerticalBox, HorizontalBox } from "std-widgets.slint";
+import { VerticalBox, HorizontalBox, Button } from "std-widgets.slint";
 
 export struct RelayRow {
     label: string,
     on: bool,
 }
+
+export enum RelayCommand { on, off, toggle }
 
 export component AppWindow inherits Window {
     title: "ESP32 Relay";
@@ -17,8 +19,16 @@ export component AppWindow inherits Window {
     in property <string> liveness: "unknown";
     // One row per relay from the last status; empty until the first status arrives.
     in property <[RelayRow]> relays: [];
-    // Last bad payload or rejection, shown until the next one.
+    // Progress of the last command, e.g. "Sent toggle to relay 1…"; cleared by the status echo.
+    in property <string> info-text: "";
+    // Last bad payload, rejection or publish failure, shown until the next command.
     in property <string> error-text: "";
+
+    // relay is 1-based, matching the MQTT topic.
+    callback send-command(relay: int, command: RelayCommand);
+
+    // Commands are only useful when they can reach the board right now.
+    property <bool> can-send: root.broker-ok && root.liveness == "online";
 
     // Android draws the app edge-to-edge, so keep content out of the status and navigation bars.
     VerticalBox {
@@ -47,26 +57,56 @@ export component AppWindow inherits Window {
             text: "Waiting for the board's status (up to 30 s)…";
             color: #757575;
         }
-        for relay in root.relays: HorizontalBox {
+        for relay[index] in root.relays: VerticalBox {
             padding-left: 0;
-            Text {
-                text: relay.label;
-                vertical-alignment: center;
-            }
-            Rectangle {
-                width: 72px;
-                height: 28px;
-                border-radius: 14px;
-                // Relay state is only trustworthy while the board is online.
-                background: root.liveness != "online" ? #bdbdbd : relay.on ? #2e7d32 : #616161;
+            padding-right: 0;
+            HorizontalBox {
+                padding-left: 0;
+                padding-right: 0;
                 Text {
-                    text: root.liveness != "online" ? "?" : relay.on ? "ON" : "OFF";
-                    color: white;
-                    font-weight: 700;
+                    text: relay.label;
+                    font-size: 18px;
+                    vertical-alignment: center;
+                }
+                Rectangle {
+                    width: 72px;
+                    height: 28px;
+                    border-radius: 14px;
+                    // Relay state is only trustworthy while the board is online.
+                    background: root.liveness != "online" ? #bdbdbd : relay.on ? #2e7d32 : #616161;
+                    Text {
+                        text: root.liveness != "online" ? "?" : relay.on ? "ON" : "OFF";
+                        color: white;
+                        font-weight: 700;
+                    }
+                }
+            }
+            HorizontalBox {
+                padding-left: 0;
+                padding-right: 0;
+                Button {
+                    text: "On";
+                    enabled: root.can-send;
+                    clicked => { root.send-command(index + 1, RelayCommand.on); }
+                }
+                Button {
+                    text: "Off";
+                    enabled: root.can-send;
+                    clicked => { root.send-command(index + 1, RelayCommand.off); }
+                }
+                Button {
+                    text: "Toggle";
+                    enabled: root.can-send;
+                    clicked => { root.send-command(index + 1, RelayCommand.toggle); }
                 }
             }
         }
 
+        if root.info-text != "": Text {
+            text: root.info-text;
+            color: #757575;
+            wrap: word-wrap;
+        }
         if root.error-text != "": Text {
             text: root.error-text;
             color: #c62828;
