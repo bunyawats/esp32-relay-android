@@ -64,10 +64,11 @@ Before editing `Cargo.toml`, check the current name in the Slint docs for the ve
 
 ## MQTT contract (from the firmware)
 
-| Direction | Topic | Payload |
-|---|---|---|
-| App → board | `esp32/relay/<n>` (n = 1..2) | `on` \| `off` \| `toggle` |
-| Board → app | `esp32/relay_status` | JSON, see below |
+| Direction | Topic | Payload | Retained |
+|---|---|---|---|
+| App → board | `esp32/relay/<n>` (n = 1..2) | `on` \| `off` \| `toggle` | no |
+| Board → app | `esp32/relay_status` | JSON, see below | yes, except `rejected_*` |
+| Board → app | `esp32/relay_online` | `online` \| `offline` (Last Will) | yes |
 
 ```json
 {"relays":["on","off"],"relay":1,"reason":"switch_on"}
@@ -82,22 +83,25 @@ Before editing `Cargo.toml`, check the current name in the Slint docs for the ve
   `rejected_invalid_relay`, `rejected_invalid_command`. Show the two `rejected_*` reasons to the
   user, e.g. as a toast or error line.
 - Status is published after every command, on every (re)connect of the board, and **every 30s as
-  a heartbeat**. It is **not retained**, and there is **no Last Will**. Consequences:
-  - On app start, show relay state as "unknown" until the first status arrives (up to ~30s).
-  - Mark the board **offline** if no status has arrived for more than 70s.
-  - Don't optimistically flip a switch in the UI. Wait for the status echo.
-- Topic names come from the firmware's `cfg.toml` (`topic_relay_prefix`, `topic_status`). Keep them
-  configurable here as well, with these values as defaults.
-- Status is published at **QoS 1** (at least once), so duplicates can arrive. Each message is a
+  a heartbeat**. Since milestone 6 it is **retained** (rejections aren't), so a new subscriber gets
+  the current state at once. Don't optimistically flip a switch in the UI; wait for the echo.
+- Availability: the board publishes retained `online` right before its `connected` status, and
+  registers retained `offline` as its **Last Will** with a 15s keepalive, so the broker announces
+  a dropped board within about 22s.
+- Online/offline rule (`Liveness::evaluate`): `offline` on the availability topic means offline
+  at once. Otherwise the board is online while a status arrived within the last 70s, and unknown
+  before the first one. The heartbeat rule stays as a backstop for a board that is connected but
+  stuck, and it keeps the app working with older firmware that has no availability topic.
+- Topic names come from the firmware's `cfg.toml` (`topic_relay_prefix`, `topic_status`,
+  `topic_availability`). Keep them configurable here as well, with these values as defaults.
+- Messages are published at **QoS 1** (at least once), so duplicates can arrive. Each status is a
   full snapshot, so applying it twice is harmless.
 - The firmware subscribes to `<topic_relay_prefix>/+`. A relay number outside `1..=relays.len()`
   gets `rejected_invalid_relay`, so only build command topics for known relays. Don't show relay
   buttons until the first status has told you how many relays there are.
 - The firmware trims whitespace from command payloads before matching `on`/`off`/`toggle`.
-- `topic_status` must **not** be under `topic_relay_prefix/`, or the board receives its own status
-  messages. Validate this in the settings screen.
-- If the firmware later adds a retained status and a Last Will (planned), update this section and
-  simplify the online/offline logic.
+- `topic_status` and `topic_availability` must **not** be under `topic_relay_prefix/`, or the
+  board receives its own messages. The settings screen validates this.
 
 ## Architecture
 

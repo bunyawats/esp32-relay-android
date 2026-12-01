@@ -33,6 +33,7 @@ export component AppWindow inherits Window {
     in-out property <string> form-port;
     in-out property <string> form-relay-prefix;
     in-out property <string> form-status-topic;
+    in-out property <string> form-availability-topic;
     in property <string> client-id;
     in property <string> settings-error: "";
     callback open-settings();
@@ -88,6 +89,11 @@ export component AppWindow inherits Window {
                 text <=> root.form-status-topic;
                 placeholder-text: "esp32/relay_status";
             }
+            Text { text: "Availability topic (online/offline, the board's Last Will)"; }
+            availability-edit := LineEdit {
+                text <=> root.form-availability-topic;
+                placeholder-text: "esp32/relay_online";
+            }
             Text {
                 text: "Client ID: " + root.client-id;
                 color: #757575;
@@ -109,6 +115,7 @@ export component AppWindow inherits Window {
                         port-edit.clear-focus();
                         prefix-edit.clear-focus();
                         status-edit.clear-focus();
+                        availability-edit.clear-focus();
                         root.save-settings();
                     }
                 }

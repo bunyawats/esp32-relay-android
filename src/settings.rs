@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::protocol::{ProtocolError, Topics};
+use crate::protocol::{DEFAULT_TOPIC_AVAILABILITY, ProtocolError, Topics};
 
 /// File name inside the app's data directory.
 pub const SETTINGS_FILE: &str = "settings.json";
@@ -43,8 +43,15 @@ pub struct StoredSettings {
     pub broker_port: u16,
     pub topic_relay_prefix: String,
     pub topic_status: String,
+    /// Added with milestone 6; files saved before that don't have it.
+    #[serde(default = "default_topic_availability")]
+    pub topic_availability: String,
     /// Generated once per install and kept, so the broker always sees the same unique client.
     pub client_id: String,
+}
+
+fn default_topic_availability() -> String {
+    DEFAULT_TOPIC_AVAILABILITY.to_owned()
 }
 
 /// Validated settings for the MQTT connection.
@@ -63,6 +70,7 @@ impl StoredSettings {
         port: &str,
         topic_relay_prefix: &str,
         topic_status: &str,
+        topic_availability: &str,
         client_id: &str,
     ) -> Result<Self, SettingsError> {
         let port_text = port.trim();
@@ -75,6 +83,7 @@ impl StoredSettings {
             broker_port,
             topic_relay_prefix: topic_relay_prefix.trim().to_owned(),
             topic_status: topic_status.trim().to_owned(),
+            topic_availability: topic_availability.trim().to_owned(),
             client_id: client_id.to_owned(),
         };
         stored.validate()?;
@@ -97,7 +106,11 @@ impl StoredSettings {
             broker_host: host.to_owned(),
             broker_port: self.broker_port,
             client_id: self.client_id.clone(),
-            topics: Topics::new(&self.topic_relay_prefix, &self.topic_status)?,
+            topics: Topics::new(
+                &self.topic_relay_prefix,
+                &self.topic_status,
+                &self.topic_availability,
+            )?,
         })
     }
 }
@@ -147,6 +160,7 @@ mod tests {
             broker_port: 1883,
             topic_relay_prefix: "esp32/relay".to_owned(),
             topic_status: "esp32/relay_status".to_owned(),
+            topic_availability: "esp32/relay_online".to_owned(),
             client_id: "esp32-relay-android-0000abcd".to_owned(),
         }
     }
@@ -194,6 +208,21 @@ mod tests {
         fs::create_dir_all(&dir.0).unwrap();
         fs::write(dir.0.join(SETTINGS_FILE), b"{not json").unwrap();
         assert!(matches!(load(&dir.0), Err(SettingsError::Corrupt { .. })));
+    }
+
+    #[test]
+    fn files_from_before_availability_get_the_default() {
+        let dir = TempDir::new("old-format");
+        fs::create_dir_all(&dir.0).unwrap();
+        fs::write(
+            dir.0.join(SETTINGS_FILE),
+            br#"{"broker_host":"h","broker_port":1883,"topic_relay_prefix":"esp32/relay",
+                "topic_status":"esp32/relay_status","client_id":"id"}"#,
+        )
+        .unwrap();
+        let loaded = load(&dir.0).unwrap().unwrap();
+        assert_eq!(loaded.topic_availability, "esp32/relay_online");
+        assert_eq!(loaded.client_id, "id");
     }
 
     #[test]
@@ -247,6 +276,7 @@ mod tests {
             " 1884 ",
             "home/relay/",
             "home/status",
+            "home/online",
             "id-1",
         )
         .unwrap();
@@ -265,7 +295,7 @@ mod tests {
         for bad in ["", "0", "65536", "-1", "abc", "18 83"] {
             assert!(
                 matches!(
-                    StoredSettings::from_form("h", bad, "p", "s", "id"),
+                    StoredSettings::from_form("h", bad, "p", "s", "a", "id"),
                     Err(SettingsError::BadPort(_))
                 ),
                 "{bad:?}"

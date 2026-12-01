@@ -9,3 +9,5 @@ client_id_prefix = "esp32-relay-android"
 # Must match topic_relay_prefix / topic_status in the firmware's cfg.toml.
 topic_relay_prefix = "esp32/relay"
 topic_status = "esp32/relay_status"
+# Retained online/offline (the board's Last Will). Must match topic_availability in the firmware.
+topic_availability = "esp32/relay_online"

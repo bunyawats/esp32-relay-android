@@ -12,7 +12,11 @@ use serde::Deserialize;
 pub const DEFAULT_TOPIC_RELAY_PREFIX: &str = "esp32/relay";
 /// Default status topic. Matches the firmware's `topic_status`.
 pub const DEFAULT_TOPIC_STATUS: &str = "esp32/relay_status";
-/// The board publishes a heartbeat every 30s; with no status for longer than this, it is offline.
+/// Default availability topic (retained `online`/`offline`, `offline` being the firmware's Last
+/// Will). Matches the firmware's `topic_availability`.
+pub const DEFAULT_TOPIC_AVAILABILITY: &str = "esp32/relay_online";
+/// The board publishes a heartbeat every 30s; with no status for longer than this, it is offline
+/// even if the availability topic still says `online` (e.g. a board that is connected but stuck).
 pub const OFFLINE_AFTER: Duration = Duration::from_secs(70);
 
 /// Errors from building topics or parsing payloads.
@@ -25,9 +29,11 @@ pub enum ProtocolError {
     #[error("topic must not contain MQTT wildcards (+ or #): {0}")]
     WildcardInTopic(String),
     #[error(
-        "status topic {status:?} is under the relay prefix {prefix:?}; the board would receive its own status"
+        "topic {status:?} is under the relay prefix {prefix:?}; the board would receive its own messages"
     )]
     StatusUnderRelayPrefix { status: String, prefix: String },
+    #[error("status and availability topics must differ: {0:?}")]
+    DuplicateTopic(String),
     #[error("invalid status payload: {0}")]
     InvalidStatus(String),
 }
@@ -37,6 +43,7 @@ pub enum ProtocolError {
 pub struct Topics {
     relay_prefix: String,
     status: String,
+    availability: String,
 }
 
 impl Default for Topics {
@@ -44,16 +51,22 @@ impl Default for Topics {
         Self {
             relay_prefix: DEFAULT_TOPIC_RELAY_PREFIX.to_owned(),
             status: DEFAULT_TOPIC_STATUS.to_owned(),
+            availability: DEFAULT_TOPIC_AVAILABILITY.to_owned(),
         }
     }
 }
 
 impl Topics {
     /// Validates and builds a topic configuration. A trailing `/` on the prefix is ignored.
-    pub fn new(relay_prefix: &str, status: &str) -> Result<Self, ProtocolError> {
+    pub fn new(
+        relay_prefix: &str,
+        status: &str,
+        availability: &str,
+    ) -> Result<Self, ProtocolError> {
         let relay_prefix = relay_prefix.trim().trim_end_matches('/');
         let status = status.trim();
-        for topic in [relay_prefix, status] {
+        let availability = availability.trim();
+        for topic in [relay_prefix, status, availability] {
             if topic.is_empty() {
                 return Err(ProtocolError::EmptyTopic);
             }
@@ -61,17 +74,23 @@ impl Topics {
                 return Err(ProtocolError::WildcardInTopic(topic.to_owned()));
             }
         }
-        // The firmware subscribes to `<prefix>/+`, so a status topic one level under the prefix
-        // would loop back to it. Reject anything under the prefix to be safe.
-        if status.starts_with(&format!("{relay_prefix}/")) {
-            return Err(ProtocolError::StatusUnderRelayPrefix {
-                status: status.to_owned(),
-                prefix: relay_prefix.to_owned(),
-            });
+        // The firmware subscribes to `<prefix>/+`, so a topic it publishes one level under the
+        // prefix would loop back to it. Reject anything under the prefix to be safe.
+        for topic in [status, availability] {
+            if topic.starts_with(&format!("{relay_prefix}/")) {
+                return Err(ProtocolError::StatusUnderRelayPrefix {
+                    status: topic.to_owned(),
+                    prefix: relay_prefix.to_owned(),
+                });
+            }
+        }
+        if status == availability {
+            return Err(ProtocolError::DuplicateTopic(status.to_owned()));
         }
         Ok(Self {
             relay_prefix: relay_prefix.to_owned(),
             status: status.to_owned(),
+            availability: availability.to_owned(),
         })
     }
 
@@ -82,6 +101,11 @@ impl Topics {
     /// The topic to subscribe to for board status.
     pub fn status(&self) -> &str {
         &self.status
+    }
+
+    /// The topic to subscribe to for board availability (`online`/`offline`).
+    pub fn availability(&self) -> &str {
+        &self.availability
     }
 
     /// The command topic for 1-based `relay`, checked against the relay count from the last
@@ -211,18 +235,52 @@ impl Status {
     }
 }
 
-/// Whether the board is reachable, judged from the time since the last status message.
+/// The board's availability as announced on the availability topic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Availability {
+    /// Published (retained) by the board each time it connects.
+    Online,
+    /// The board's Last Will: the broker publishes it when the board drops off.
+    Offline,
+}
+
+impl Availability {
+    pub fn parse(payload: &[u8]) -> Result<Self, ProtocolError> {
+        match std::str::from_utf8(payload).map(str::trim) {
+            Ok("online") => Ok(Self::Online),
+            Ok("offline") => Ok(Self::Offline),
+            _ => Err(ProtocolError::InvalidStatus(format!(
+                "availability must be online or offline, got {:?}",
+                String::from_utf8_lossy(payload)
+            ))),
+        }
+    }
+}
+
+/// Whether the board is reachable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Liveness {
-    /// No status received yet (status is not retained, so this can last up to ~30s).
+    /// No status received yet. With a retained status this lasts only until the subscription
+    /// is acknowledged; with older firmware (not retained) up to ~30s.
     Unknown,
     Online,
     Offline,
 }
 
 impl Liveness {
-    /// `since_last_status` is `None` if no status has arrived since (re)connecting.
-    pub fn from_elapsed(since_last_status: Option<Duration>) -> Self {
+    /// `availability` is the last message on the availability topic since (re)connecting, if any
+    /// (older firmware has none). `since_last_status` is `None` if no status has arrived since
+    /// (re)connecting.
+    ///
+    /// The Last Will makes a dropped board show as offline within ~22s. The heartbeat rule stays
+    /// as a backstop for a board that is connected but no longer publishing status.
+    pub fn evaluate(
+        availability: Option<Availability>,
+        since_last_status: Option<Duration>,
+    ) -> Self {
+        if availability == Some(Availability::Offline) {
+            return Self::Offline;
+        }
         match since_last_status {
             None => Self::Unknown,
             Some(elapsed) if elapsed > OFFLINE_AFTER => Self::Offline,
@@ -343,7 +401,11 @@ mod tests {
         let t = Topics::default();
         assert_eq!(t.relay_prefix(), "esp32/relay");
         assert_eq!(t.status(), "esp32/relay_status");
-        assert_eq!(Topics::new("esp32/relay", "esp32/relay_status").unwrap(), t);
+        assert_eq!(t.availability(), "esp32/relay_online");
+        assert_eq!(
+            Topics::new("esp32/relay", "esp32/relay_status", "esp32/relay_online").unwrap(),
+            t
+        );
     }
 
     #[test]
@@ -365,30 +427,46 @@ mod tests {
 
     #[test]
     fn trailing_slash_on_prefix_is_ignored() {
-        let t = Topics::new("home/relay/", "home/status").unwrap();
+        let t = Topics::new("home/relay/", "home/status", "home/online").unwrap();
         assert_eq!(t.command_topic(1, 1).unwrap(), "home/relay/1");
     }
 
     #[test]
     fn status_topic_under_relay_prefix_is_rejected() {
         assert!(matches!(
-            Topics::new("esp32/relay", "esp32/relay/status"),
+            Topics::new("esp32/relay", "esp32/relay/status", "esp32/online"),
             Err(ProtocolError::StatusUnderRelayPrefix { .. })
         ));
         // A sibling that merely shares the prefix text is fine (the firmware default).
-        assert!(Topics::new("esp32/relay", "esp32/relay_status").is_ok());
+        assert!(Topics::new("esp32/relay", "esp32/relay_status", "esp32/relay_online").is_ok());
+    }
+
+    #[test]
+    fn status_and_availability_must_differ() {
+        assert_eq!(
+            Topics::new("p", "same", "same"),
+            Err(ProtocolError::DuplicateTopic("same".to_owned()))
+        );
+    }
+
+    #[test]
+    fn availability_under_relay_prefix_is_rejected() {
+        assert!(matches!(
+            Topics::new("esp32/relay", "esp32/relay_status", "esp32/relay/online"),
+            Err(ProtocolError::StatusUnderRelayPrefix { .. })
+        ));
     }
 
     #[test]
     fn empty_or_wildcard_topics_are_rejected() {
-        assert_eq!(Topics::new("", "s"), Err(ProtocolError::EmptyTopic));
-        assert_eq!(Topics::new("p", "  "), Err(ProtocolError::EmptyTopic));
+        assert_eq!(Topics::new("", "s", "a"), Err(ProtocolError::EmptyTopic));
+        assert_eq!(Topics::new("p", "  ", "a"), Err(ProtocolError::EmptyTopic));
         assert!(matches!(
-            Topics::new("esp32/+", "s"),
+            Topics::new("esp32/+", "s", "a"),
             Err(ProtocolError::WildcardInTopic(_))
         ));
         assert!(matches!(
-            Topics::new("p", "esp32/#"),
+            Topics::new("p", "esp32/#", "a"),
             Err(ProtocolError::WildcardInTopic(_))
         ));
     }
@@ -401,23 +479,56 @@ mod tests {
         assert_eq!(Command::Toggle.to_string(), "toggle");
     }
 
-    // --- Offline rule ---
+    // --- Availability and the offline rule ---
 
     #[test]
-    fn liveness_is_unknown_before_first_status() {
-        assert_eq!(Liveness::from_elapsed(None), Liveness::Unknown);
+    fn parses_availability() {
+        assert_eq!(
+            Availability::parse(b"online").unwrap(),
+            Availability::Online
+        );
+        assert_eq!(
+            Availability::parse(b"offline\n").unwrap(),
+            Availability::Offline
+        );
+        assert!(Availability::parse(b"ONLINE").is_err());
+        assert!(Availability::parse(b"").is_err());
+        assert!(Availability::parse(&[0xff]).is_err());
     }
 
     #[test]
-    fn liveness_offline_only_after_more_than_70s() {
-        let secs = |s| Some(Duration::from_secs(s));
-        assert_eq!(Liveness::from_elapsed(secs(0)), Liveness::Online);
-        assert_eq!(Liveness::from_elapsed(secs(31)), Liveness::Online); // one missed heartbeat
-        assert_eq!(Liveness::from_elapsed(secs(70)), Liveness::Online);
+    fn liveness_is_unknown_before_first_status() {
+        assert_eq!(Liveness::evaluate(None, None), Liveness::Unknown);
         assert_eq!(
-            Liveness::from_elapsed(Some(Duration::from_millis(70_001))),
+            Liveness::evaluate(Some(Availability::Online), None),
+            Liveness::Unknown
+        );
+    }
+
+    #[test]
+    fn last_will_means_offline_immediately() {
+        let fresh = Some(Duration::from_secs(1));
+        assert_eq!(
+            Liveness::evaluate(Some(Availability::Offline), fresh),
             Liveness::Offline
         );
-        assert_eq!(Liveness::from_elapsed(secs(3600)), Liveness::Offline);
+        assert_eq!(
+            Liveness::evaluate(Some(Availability::Offline), None),
+            Liveness::Offline
+        );
+    }
+
+    #[test]
+    fn heartbeat_rule_still_applies_when_online_or_without_availability() {
+        let secs = |s| Some(Duration::from_secs(s));
+        for availability in [None, Some(Availability::Online)] {
+            assert_eq!(Liveness::evaluate(availability, secs(0)), Liveness::Online);
+            assert_eq!(Liveness::evaluate(availability, secs(31)), Liveness::Online);
+            assert_eq!(Liveness::evaluate(availability, secs(70)), Liveness::Online);
+            assert_eq!(
+                Liveness::evaluate(availability, Some(Duration::from_millis(70_001))),
+                Liveness::Offline
+            );
+        }
     }
 }

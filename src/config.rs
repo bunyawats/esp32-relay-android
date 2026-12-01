@@ -18,6 +18,8 @@ pub struct Config {
     topic_relay_prefix: &'static str,
     #[default("esp32/relay_status")]
     topic_status: &'static str,
+    #[default("esp32/relay_online")]
+    topic_availability: &'static str,
 }
 
 /// Default settings from `cfg.toml`, keeping `client_id` if one exists already.
@@ -27,6 +29,7 @@ pub fn default_settings(client_id: Option<&str>) -> StoredSettings {
         broker_port: CONFIG.broker_port,
         topic_relay_prefix: CONFIG.topic_relay_prefix.to_owned(),
         topic_status: CONFIG.topic_status.to_owned(),
+        topic_availability: CONFIG.topic_availability.to_owned(),
         client_id: client_id.map_or_else(new_client_id, str::to_owned),
     }
 }

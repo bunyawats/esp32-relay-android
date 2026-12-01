@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use rumqttc::{AsyncClient, Event, MqttOptions, Packet, QoS};
 
-use crate::protocol::{Liveness, Status};
+use crate::protocol::{Availability, Liveness, Status};
 use crate::settings::Settings;
 
 const KEEP_ALIVE: Duration = Duration::from_secs(15);
@@ -58,9 +58,11 @@ impl Drop for MqttHandle {
     }
 }
 
-/// Tracks when the last status arrived and which liveness was last reported.
+/// Tracks the board's announced availability, when the last status arrived, and which liveness
+/// was last reported.
 #[derive(Default)]
 struct LivenessTracker {
+    availability: Option<Availability>,
     last_status: Option<Instant>,
     reported: Option<Liveness>,
 }
@@ -68,7 +70,7 @@ struct LivenessTracker {
 impl LivenessTracker {
     /// Returns the new liveness if it differs from the last one reported.
     fn update(&mut self, now: Instant) -> Option<Liveness> {
-        let current = Liveness::from_elapsed(self.last_status.map(|t| now - t));
+        let current = Liveness::evaluate(self.availability, self.last_status.map(|t| now - t));
         (self.reported != Some(current)).then(|| {
             self.reported = Some(current);
             current
@@ -97,6 +99,7 @@ where
     let sink = Arc::new(sink);
     let tracker = Arc::new(Mutex::new(LivenessTracker::default()));
     let status_topic = settings.topics.status().to_owned();
+    let availability_topic = settings.topics.availability().to_owned();
     let loop_client = client.clone();
     let (shutdown_tx, mut shutdown_rx) = tokio::sync::oneshot::channel::<()>();
 
@@ -136,26 +139,45 @@ where
                     };
                     match polled {
                         Ok(Event::Incoming(Packet::ConnAck(_))) => {
-                            log::info!("MQTT connected; subscribing to {status_topic}");
+                            log::info!("MQTT connected; subscribing to {status_topic} and {availability_topic}");
                             sink(MqttEvent::BrokerConnected);
-                            // Status isn't retained: anything seen before this connection is
-                            // stale, so show "unknown" until the next status arrives.
+                            // Anything seen before this connection is stale: show "unknown" until
+                            // the (retained) status and availability arrive again.
                             {
                                 let mut t = lock(&tracker);
+                                t.availability = None;
                                 t.last_status = None;
                                 if let Some(l) = t.update(Instant::now()) {
                                     sink(MqttEvent::Liveness(l));
                                 }
                             }
-                            // Clean session: subscriptions are lost on every reconnect.
-                            if let Err(e) =
-                                loop_client.try_subscribe(&status_topic, QoS::AtLeastOnce)
-                            {
-                                log::error!("MQTT subscribe failed: {e}");
-                                sink(MqttEvent::BrokerError(format!("subscribe failed: {e}")));
+                            // Clean session: subscriptions are lost on every reconnect. Both topics are
+                            // retained by current firmware, so their last values arrive straight away.
+                            for topic in [&status_topic, &availability_topic] {
+                                if let Err(e) = loop_client.try_subscribe(topic, QoS::AtLeastOnce) {
+                                    log::error!("MQTT subscribe to {topic} failed: {e}");
+                                    sink(MqttEvent::BrokerError(format!("subscribe failed: {e}")));
+                                }
                             }
                         }
                         Ok(Event::Incoming(Packet::Publish(publish))) => {
+                            if publish.topic == availability_topic {
+                                match Availability::parse(&publish.payload) {
+                                    Ok(availability) => {
+                                        log::info!("Board availability: {availability:?}");
+                                        let change = {
+                                            let mut t = lock(&tracker);
+                                            t.availability = Some(availability);
+                                            t.update(Instant::now())
+                                        };
+                                        if let Some(l) = change {
+                                            sink(MqttEvent::Liveness(l));
+                                        }
+                                    }
+                                    Err(e) => log::warn!("Bad availability payload: {e}"),
+                                }
+                                continue;
+                            }
                             if publish.topic != status_topic {
                                 continue;
                             }
@@ -222,6 +244,13 @@ mod tests {
         assert_eq!(
             t.update(start + Duration::from_secs(72)),
             Some(Liveness::Unknown)
+        );
+        // The Last Will overrides a fresh status.
+        t.last_status = Some(start + Duration::from_secs(72));
+        t.availability = Some(Availability::Offline);
+        assert_eq!(
+            t.update(start + Duration::from_secs(73)),
+            Some(Liveness::Offline)
         );
     }
 }

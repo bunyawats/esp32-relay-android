@@ -310,6 +310,7 @@ impl App {
             &window.get_form_port(),
             &window.get_form_relay_prefix(),
             &window.get_form_status_topic(),
+            &window.get_form_availability_topic(),
             &client_id,
         ) {
             Ok(stored) => stored,
@@ -337,6 +338,7 @@ fn fill_form(window: &AppWindow, stored: &StoredSettings) {
     window.set_form_port(stored.broker_port.to_string().into());
     window.set_form_relay_prefix(stored.topic_relay_prefix.as_str().into());
     window.set_form_status_topic(stored.topic_status.as_str().into());
+    window.set_form_availability_topic(stored.topic_availability.as_str().into());
     window.set_client_id(stored.client_id.as_str().into());
 }
 
