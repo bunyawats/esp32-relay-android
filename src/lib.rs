@@ -1,3 +1,5 @@
+pub mod protocol;
+
 slint::include_modules!();
 
 /// Creates the main window and runs the Slint event loop until the window closes.

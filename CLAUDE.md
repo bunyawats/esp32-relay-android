@@ -13,8 +13,8 @@ source of truth for the MQTT contract below. If the two disagree, check that rep
 Local checkout: `../esp32_mqtt_4_relay` (underscores, unlike the GitHub name). The relevant code
 in its `src/main.rs` is `publish_status`, `parse_relay_topic` and `HEARTBEAT_SECS`.
 
-**Current status:** milestone 1 done: the Slint window runs on the phone (vivo V2610, Android 17).
-Next is milestone 2 (`src/protocol.rs`). Git repo on `main`, no remote yet.
+**Current status:** milestones 1-2 done. The Slint window runs on the phone (vivo V2610, Android 17),
+and `src/protocol.rs` (topics, status parsing, offline rule) is unit-tested. Next is milestone 3 (MQTT). Git repo on `main`, no remote yet.
 
 Development machine: macOS (Mac mini, Apple Silicon). Target: a physical Android phone (arm64)
 over USB/adb. The emulator is optional.

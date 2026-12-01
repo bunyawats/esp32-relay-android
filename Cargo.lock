@@ -1171,8 +1171,11 @@ version = "0.1.0"
 dependencies = [
  "android_logger",
  "log",
+ "serde",
+ "serde_json",
  "slint",
  "slint-build",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
