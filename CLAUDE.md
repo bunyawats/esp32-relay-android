@@ -13,8 +13,14 @@ source of truth for the MQTT contract below. If the two disagree, check that rep
 Local checkout: `../esp32_mqtt_4_relay` (underscores, unlike the GitHub name). The relevant code
 in its `src/main.rs` is `publish_status`, `parse_relay_topic` and `HEARTBEAT_SECS`.
 
-**Current status:** milestones 1-2 done. The Slint window runs on the phone (vivo V2610, Android 17),
-and `src/protocol.rs` (topics, status parsing, offline rule) is unit-tested. Next is milestone 3 (MQTT). Git repo on `main`, no remote yet.
+**Current status:** milestones 1-3 done. On the phone (vivo V2610, Android 17) the app connects to the
+broker, subscribes to status, and shows relay states and board online/offline. Next is milestone 4
+(On/Off/Toggle buttons). Lifecycle (Pause/Resume) isn't handled yet: when the phone locks, Android
+aborts the socket (`os error 103`) and rumqttc reconnects about 2s later.
+
+Code map: `src/protocol.rs` (pure contract, unit-tested), `src/config.rs` (`cfg.toml` via toml-cfg),
+`src/mqtt.rs` (tokio thread, rumqttc loop, liveness watchdog; reports `MqttEvent`s through a callback,
+no Slint imports), `src/lib.rs` (Slint glue: forwards events with `invoke_from_event_loop`). Git repo on `main`, no remote yet.
 
 Development machine: macOS (Mac mini, Apple Silicon). Target: a physical Android phone (arm64)
 over USB/adb. The emulator is optional.
@@ -23,8 +29,9 @@ over USB/adb. The emulator is optional.
 
 - **UI:** [Slint](https://slint.dev) with its Android backend (`android-activity`). The UI is
   declared in `.slint` markup and rendered natively, with no WebView.
-- **MQTT:** `rumqttc` (async, tokio) with the `use-rustls` feature. Never pull in OpenSSL, which is
-  painful to cross-compile for Android.
+- **MQTT:** `rumqttc` (async, tokio) with `default-features = false`, plain `mqtt://` only. Its default
+  `use-rustls` feature pulls in aws-lc-rs (C code); add TLS back only when the broker needs it. Never
+  pull in OpenSSL, which is painful to cross-compile for Android.
 - **Async:** `tokio` multi-thread runtime, running on its own thread next to the Slint event loop.
 - **JSON:** `serde` + `serde_json` for the status payload.
 - **Packaging:** `cargo-apk` first. If it causes trouble, try `xbuild` (`x build --platform android`).
@@ -102,8 +109,13 @@ Use a **unique client ID** per app install (e.g. append a random suffix). If the
 firmware's client ID, the broker kicks one of them off.
 
 The firmware connects to the broker by `.local` mDNS hostname. Android's resolver may not resolve
-`.local` names from native code on every Android version. Test this first; if it fails, let the
-user enter an IP, or add mDNS discovery with the `mdns-sd` crate.
+`.local` names from native code on every Android version. The vivo V2610 (Android 17) does resolve
+`mqtt-broker.local`. If another phone can't, set an IP as `broker_host` in `cfg.toml`, let the user
+enter one, or add mDNS discovery with the `mdns-sd` crate.
+
+Config lives in `cfg.toml` (gitignored; copy `cfg.toml.example`), section `[esp32-relay-android]`:
+`broker_host`, `broker_port`, `client_id_prefix`, `topic_relay_prefix`, `topic_status`. Without the
+file, the defaults in `src/config.rs` apply. The client ID gets a random suffix per launch.
 
 ## Android specifics
 

@@ -1,0 +1,11 @@
+[esp32-relay-android]
+# Broker host and port. The board uses the Mac's mDNS name; use an IP here if the phone can't
+# resolve .local names.
+broker_host = "mqtt-broker.local"
+broker_port = 1883
+# A random suffix is appended per launch, so the app never kicks the board (or another app
+# instance) off the broker.
+client_id_prefix = "esp32-relay-android"
+# Must match topic_relay_prefix / topic_status in the firmware's cfg.toml.
+topic_relay_prefix = "esp32/relay"
+topic_status = "esp32/relay_status"

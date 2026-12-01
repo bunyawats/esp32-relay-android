@@ -15,6 +15,11 @@ log = "0.4"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2.0"
+# Plain mqtt:// for now. The default use-rustls feature pulls in aws-lc-rs (C, painful to
+# cross-compile); add TLS back when the broker needs it.
+rumqttc = { version = "0.25", default-features = false }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync"] }
+toml-cfg = "0.2"
 
 # Android-only: the android-activity backend and logcat logger don't build for a macOS host.
 [target.'cfg(target_os = "android")'.dependencies]

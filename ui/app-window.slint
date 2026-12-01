@@ -1,12 +1,24 @@
-import { VerticalBox } from "std-widgets.slint";
+import { VerticalBox, HorizontalBox } from "std-widgets.slint";
+
+export struct RelayRow {
+    label: string,
+    on: bool,
+}
 
 export component AppWindow inherits Window {
     title: "ESP32 Relay";
     preferred-width: 360px;
     preferred-height: 640px;
 
-    // Shown until the first status message arrives (milestone 3).
-    in property <string> status-text: "Status: unknown";
+    // Broker connection, e.g. "Connecting to mqtt-broker.local:1883…".
+    in property <string> broker-text: "Starting…";
+    in property <bool> broker-ok: false;
+    // Board liveness: "unknown" until the first status, then "online" / "offline".
+    in property <string> liveness: "unknown";
+    // One row per relay from the last status; empty until the first status arrives.
+    in property <[RelayRow]> relays: [];
+    // Last bad payload or rejection, shown until the next one.
+    in property <string> error-text: "";
 
     // Android draws the app edge-to-edge, so keep content out of the status and navigation bars.
     VerticalBox {
@@ -15,12 +27,50 @@ export component AppWindow inherits Window {
         padding-left: root.safe-area-insets.left + 12px;
         padding-right: root.safe-area-insets.right + 12px;
         alignment: start;
+
         Text {
             text: "ESP32 Relay";
             font-size: 24px;
             font-weight: 700;
         }
         Text {
-            text: root.status-text;
-        }    }
+            text: root.broker-text;
+            color: root.broker-ok ? #2e7d32 : #b26a00;
+        }
+        Text {
+            text: "Board: " + root.liveness;
+            font-weight: 600;
+            color: root.liveness == "online" ? #2e7d32 : root.liveness == "offline" ? #c62828 : #757575;
+        }
+
+        if root.relays.length == 0: Text {
+            text: "Waiting for the board's status (up to 30 s)…";
+            color: #757575;
+        }
+        for relay in root.relays: HorizontalBox {
+            padding-left: 0;
+            Text {
+                text: relay.label;
+                vertical-alignment: center;
+            }
+            Rectangle {
+                width: 72px;
+                height: 28px;
+                border-radius: 14px;
+                // Relay state is only trustworthy while the board is online.
+                background: root.liveness != "online" ? #bdbdbd : relay.on ? #2e7d32 : #616161;
+                Text {
+                    text: root.liveness != "online" ? "?" : relay.on ? "ON" : "OFF";
+                    color: white;
+                    font-weight: 700;
+                }
+            }
+        }
+
+        if root.error-text != "": Text {
+            text: root.error-text;
+            color: #c62828;
+            wrap: word-wrap;
+        }
+    }
 }
