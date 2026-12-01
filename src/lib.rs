@@ -1,116 +1,277 @@
 pub mod config;
 pub mod mqtt;
 pub mod protocol;
+pub mod settings;
 
+use std::cell::RefCell;
+use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use rumqttc::{AsyncClient, QoS};
+use rumqttc::QoS;
 use slint::{Model, ModelRc, SharedString, VecModel};
 
-use crate::config::{CONFIG, Settings};
 use crate::mqtt::{MqttEvent, MqttHandle};
 use crate::protocol::{Command, Liveness, Reason, Status, Topics};
+use crate::settings::StoredSettings;
 
 slint::include_modules!();
 
-/// Creates the main window, starts the MQTT task, and runs the Slint event loop until the window
-/// closes.
-pub fn run() -> Result<(), slint::PlatformError> {
-    let window = AppWindow::new()?;
+/// A running MQTT connection and the topics it was started with.
+struct Connection {
+    handle: MqttHandle,
+    topics: Topics,
+}
 
-    // Keep the handle alive while the event loop runs.
-    let _mqtt = match start_mqtt(&window) {
-        Ok(handle) => Some(handle),
+/// UI-thread state shared by the Slint callbacks.
+struct App {
+    window: slint::Weak<AppWindow>,
+    /// Where settings are saved (`AndroidApp::internal_data_path()`); `None` disables saving.
+    data_dir: Option<PathBuf>,
+    stored: RefCell<StoredSettings>,
+    connection: RefCell<Option<Connection>>,
+    /// Bumped on every reconnect; events from an older MQTT task are dropped.
+    generation: Arc<AtomicU64>,
+}
+
+/// Creates the main window, starts the MQTT task, and runs the Slint event loop until the window
+/// closes. `data_dir` is where settings are saved; `None` keeps them in memory only.
+pub fn run(data_dir: Option<PathBuf>) -> Result<(), slint::PlatformError> {
+    let window = AppWindow::new()?;
+    let (stored, load_error) = load_settings(data_dir.as_deref());
+
+    let app = Rc::new(App {
+        window: window.as_weak(),
+        data_dir,
+        stored: RefCell::new(stored),
+        connection: RefCell::new(None),
+        generation: Arc::new(AtomicU64::new(0)),
+    });
+
+    {
+        let app = Rc::clone(&app);
+        window.on_send_command(move |relay, command| app.send_command(relay, command));
+    }
+    {
+        let app = Rc::clone(&app);
+        window.on_open_settings(move || app.open_settings());
+    }
+    {
+        let app = Rc::clone(&app);
+        window.on_save_settings(move || app.save_settings());
+    }
+    {
+        let app = Rc::clone(&app);
+        window.on_reset_settings(move || app.reset_settings());
+    }
+
+    app.connect();
+    if let Some(e) = load_error {
+        window.set_error_text(e.into());
+    }
+
+    let result = window.run();
+    if let Some(connection) = app.connection.borrow_mut().take() {
+        connection.handle.stop();
+    }
+    result
+}
+
+/// Loads saved settings, or creates and saves defaults on first launch. Returns a message to
+/// show if the saved file couldn't be used.
+fn load_settings(data_dir: Option<&std::path::Path>) -> (StoredSettings, Option<String>) {
+    let Some(dir) = data_dir else {
+        return (config::default_settings(None), None);
+    };
+    match settings::load(dir) {
+        Ok(Some(stored)) => {
+            log::info!("Loaded settings from {}", dir.display());
+            (stored, None)
+        }
+        Ok(None) => {
+            let stored = config::default_settings(None);
+            // Save now so the generated client ID stays the same on every launch.
+            let error = settings::save(dir, &stored)
+                .err()
+                .map(|e| format!("Could not save settings: {e}"));
+            (stored, error)
+        }
         Err(e) => {
             log::error!("{e}");
-            window.set_broker_text(SharedString::from(e));
-            None
-        }
-    };
-
-    window.run()
-}
-
-fn start_mqtt(window: &AppWindow) -> Result<MqttHandle, String> {
-    let settings =
-        Settings::from_config(&CONFIG).map_err(|e| format!("Invalid configuration: {e}"))?;
-    window.set_broker_text(
-        format!(
-            "Connecting to {}:{}…",
-            settings.broker_host, settings.broker_port
-        )
-        .into(),
-    );
-    let topics = settings.topics.clone();
-
-    let weak = window.as_weak();
-    let handle = mqtt::spawn(settings, move |event| {
-        let weak = weak.clone();
-        // Runs on the MQTT thread; hand the update to the Slint event loop.
-        let posted = slint::invoke_from_event_loop(move || {
-            if let Some(window) = weak.upgrade() {
-                apply_event(&window, event);
-            }
-        });
-        if let Err(e) = posted {
-            log::warn!("UI update dropped: {e}");
-        }
-    })
-    .map_err(|e| format!("Failed to start MQTT task: {e}"))?;
-
-    let client = handle.client.clone();
-    let weak = window.as_weak();
-    window.on_send_command(move |relay, command| {
-        if let Some(window) = weak.upgrade() {
-            send_command(&window, &client, &topics, relay, command);
-        }
-    });
-
-    Ok(handle)
-}
-
-/// Publishes a command without blocking the UI thread. The relay display only changes when the
-/// board's status echo arrives (no optimistic update).
-fn send_command(
-    window: &AppWindow,
-    client: &AsyncClient,
-    topics: &Topics,
-    relay: i32,
-    command: RelayCommand,
-) {
-    let command = match command {
-        RelayCommand::On => Command::On,
-        RelayCommand::Off => Command::Off,
-        RelayCommand::Toggle => Command::Toggle,
-    };
-    let relay_count = window.get_relays().row_count();
-    let topic = u8::try_from(relay)
-        .map_err(|_| format!("invalid relay number {relay}"))
-        .and_then(|relay| {
-            topics
-                .command_topic(relay, relay_count)
-                .map_err(|e| e.to_string())
-        });
-    let result = topic.and_then(|topic| {
-        client
-            .try_publish(&topic, QoS::AtLeastOnce, false, command.payload())
-            .map(|()| topic)
-            .map_err(|e| format!("could not send: {e}"))
-    });
-    match result {
-        Ok(topic) => {
-            log::info!("Published {command} to {topic}");
-            window.set_error_text(SharedString::new());
-            window.set_info_text(
-                format!("Sent {command} to relay {relay}, waiting for the board…").into(),
-            );
-        }
-        Err(e) => {
-            log::warn!("Command {command} for relay {relay} failed: {e}");
-            window.set_info_text(SharedString::new());
-            window.set_error_text(format!("Command failed: {e}").into());
+            (
+                config::default_settings(None),
+                Some(format!("Saved settings ignored: {e}")),
+            )
         }
     }
+}
+
+impl App {
+    /// (Re)starts the MQTT task with the current settings. The UI shows "unknown" until a fresh
+    /// status arrives.
+    fn connect(self: &Rc<Self>) {
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        if let Some(old) = self.connection.borrow_mut().take() {
+            old.handle.stop();
+        }
+        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+
+        window.set_broker_ok(false);
+        window.set_liveness("unknown".into());
+        window.set_relays(ModelRc::default());
+        window.set_info_text(SharedString::new());
+        window.set_error_text(SharedString::new());
+
+        let settings = match self.stored.borrow().validate() {
+            Ok(settings) => settings,
+            Err(e) => {
+                window.set_broker_text(format!("Invalid settings: {e}").into());
+                return;
+            }
+        };
+        window.set_broker_text(
+            format!(
+                "Connecting to {}:{}…",
+                settings.broker_host, settings.broker_port
+            )
+            .into(),
+        );
+        let topics = settings.topics.clone();
+
+        let weak = self.window.clone();
+        let current = Arc::clone(&self.generation);
+        let spawned = mqtt::spawn(settings, move |event| {
+            if current.load(Ordering::SeqCst) != generation {
+                return; // from a connection that has been replaced
+            }
+            let weak = weak.clone();
+            let current = Arc::clone(&current);
+            // Runs on the MQTT thread; hand the update to the Slint event loop.
+            let posted = slint::invoke_from_event_loop(move || {
+                if current.load(Ordering::SeqCst) != generation {
+                    return;
+                }
+                if let Some(window) = weak.upgrade() {
+                    apply_event(&window, event);
+                }
+            });
+            if let Err(e) = posted {
+                log::warn!("UI update dropped: {e}");
+            }
+        });
+        match spawned {
+            Ok(handle) => *self.connection.borrow_mut() = Some(Connection { handle, topics }),
+            Err(e) => {
+                log::error!("Failed to start MQTT task: {e}");
+                window.set_broker_text(format!("Failed to start MQTT task: {e}").into());
+            }
+        }
+    }
+
+    /// Publishes a command without blocking the UI thread. The relay display only changes when
+    /// the board's status echo arrives (no optimistic update).
+    fn send_command(&self, relay: i32, command: RelayCommand) {
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        let command = match command {
+            RelayCommand::On => Command::On,
+            RelayCommand::Off => Command::Off,
+            RelayCommand::Toggle => Command::Toggle,
+        };
+        let relay_count = window.get_relays().row_count();
+        let connection = self.connection.borrow();
+        let result = connection
+            .as_ref()
+            .ok_or_else(|| "not connected".to_owned())
+            .and_then(|c| {
+                let topic = u8::try_from(relay)
+                    .map_err(|_| format!("invalid relay number {relay}"))
+                    .and_then(|r| {
+                        c.topics
+                            .command_topic(r, relay_count)
+                            .map_err(|e| e.to_string())
+                    })?;
+                c.handle
+                    .client
+                    .try_publish(&topic, QoS::AtLeastOnce, false, command.payload())
+                    .map(|()| topic)
+                    .map_err(|e| format!("could not send: {e}"))
+            });
+        match result {
+            Ok(topic) => {
+                log::info!("Published {command} to {topic}");
+                window.set_error_text(SharedString::new());
+                window.set_info_text(
+                    format!("Sent {command} to relay {relay}, waiting for the board…").into(),
+                );
+            }
+            Err(e) => {
+                log::warn!("Command {command} for relay {relay} failed: {e}");
+                window.set_info_text(SharedString::new());
+                window.set_error_text(format!("Command failed: {e}").into());
+            }
+        }
+    }
+
+    fn open_settings(&self) {
+        if let Some(window) = self.window.upgrade() {
+            fill_form(&window, &self.stored.borrow());
+            window.set_settings_error(SharedString::new());
+            window.set_show_settings(true);
+        }
+    }
+
+    /// Fills the form with the cfg.toml defaults. Nothing is saved until "Save & reconnect".
+    fn reset_settings(&self) {
+        if let Some(window) = self.window.upgrade() {
+            let defaults = config::default_settings(Some(&self.stored.borrow().client_id));
+            fill_form(&window, &defaults);
+            window.set_settings_error(SharedString::new());
+        }
+    }
+
+    fn save_settings(self: &Rc<Self>) {
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        let client_id = self.stored.borrow().client_id.clone();
+        let stored = match StoredSettings::from_form(
+            &window.get_form_host(),
+            &window.get_form_port(),
+            &window.get_form_relay_prefix(),
+            &window.get_form_status_topic(),
+            &client_id,
+        ) {
+            Ok(stored) => stored,
+            Err(e) => {
+                window.set_settings_error(e.to_string().into());
+                return;
+            }
+        };
+        if let Some(dir) = &self.data_dir
+            && let Err(e) = settings::save(dir, &stored)
+        {
+            log::error!("{e}");
+            window.set_settings_error(format!("Could not save: {e}").into());
+            return;
+        }
+        log::info!("Settings saved; reconnecting to {}", stored.broker_host);
+        *self.stored.borrow_mut() = stored;
+        window.set_show_settings(false);
+        self.connect();
+    }
+}
+
+fn fill_form(window: &AppWindow, stored: &StoredSettings) {
+    window.set_form_host(stored.broker_host.as_str().into());
+    window.set_form_port(stored.broker_port.to_string().into());
+    window.set_form_relay_prefix(stored.topic_relay_prefix.as_str().into());
+    window.set_form_status_topic(stored.topic_status.as_str().into());
+    window.set_client_id(stored.client_id.as_str().into());
 }
 
 fn apply_event(window: &AppWindow, event: MqttEvent) {
@@ -168,11 +329,15 @@ fn android_main(app: slint::android::AndroidApp) {
             .with_max_level(log::LevelFilter::Info)
             .with_tag("esp32relay"),
     );
+    let data_dir = app.internal_data_path();
+    if data_dir.is_none() {
+        log::warn!("No internal data path; settings won't be saved");
+    }
     if let Err(e) = slint::android::init(app) {
         log::error!("failed to initialise the Slint Android backend: {e}");
         return;
     }
-    if let Err(e) = run() {
+    if let Err(e) = run(data_dir) {
         log::error!("Slint event loop failed: {e}");
     }
 }

@@ -13,16 +13,29 @@ source of truth for the MQTT contract below. If the two disagree, check that rep
 Local checkout: `../esp32_mqtt_4_relay` (underscores, unlike the GitHub name). The relevant code
 in its `src/main.rs` is `publish_status`, `parse_relay_topic` and `HEARTBEAT_SECS`.
 
-**Current status:** milestones 1-4 done. On the phone (vivo V2610, Android 17) the app connects to the
+**Current status:** milestones 1-5 done. On the phone (vivo V2610, Android 17) the app connects to the
 broker, shows relay states and board online/offline, sends On/Off/Toggle per relay (buttons enabled
-only while the broker is connected and the board is online), and shows the board's rejections.
-Next is milestone 5 (settings screen + persistence). Lifecycle (Pause/Resume) isn't handled yet:
-when the phone locks, Android aborts the socket (`os error 103`) and rumqttc reconnects about 2s
-later.
+only while the broker is connected and the board is online), shows the board's rejections, and has a
+broker settings screen saved to internal storage. Milestone 6 is optional and lives in the firmware
+repo. Lifecycle (Pause/Resume) isn't handled yet: when the phone locks, Android aborts the socket
+(`os error 103`) and rumqttc reconnects about 2s later.
 
-Code map: `src/protocol.rs` (pure contract, unit-tested), `src/config.rs` (`cfg.toml` via toml-cfg),
-`src/mqtt.rs` (tokio thread, rumqttc loop, liveness watchdog; reports `MqttEvent`s through a callback,
-no Slint imports), `src/lib.rs` (Slint glue: forwards events with `invoke_from_event_loop`). Git repo on `main`, no remote yet.
+Code map:
+- `src/protocol.rs`: pure MQTT contract (topics, status parsing, offline rule), unit-tested.
+- `src/settings.rs`: user settings (`StoredSettings`), validation, atomic JSON save/load, unit-tested.
+- `src/config.rs`: `cfg.toml` defaults via toml-cfg, client-ID generation.
+- `src/mqtt.rs`: tokio thread, rumqttc loop, liveness watchdog, `stop()`. Reports `MqttEvent`s
+  through a callback, no Slint imports.
+- `src/lib.rs`: Slint glue (`App` state). Reconnecting bumps a generation counter so events from the
+  stopped task are ignored.
+
+Settings live in `files/settings.json` in the app's internal storage, written on first launch so
+the client ID stays the same per install. Inspect them with
+`adb shell "run-as dev.bunyawat.esp32relay cat /data/user/0/dev.bunyawat.esp32relay/files/settings.json"`.
+
+Slint text fields on Android: the keyboard's in-progress word is only committed to `text` when the
+field loses focus. Call `clear-focus()` on the `LineEdit`s before reading them in a button handler,
+or the last word typed can be missing.
 
 Development machine: macOS (Mac mini, Apple Silicon). Target: a physical Android phone (arm64)
 over USB/adb. The emulator is optional.
@@ -115,9 +128,10 @@ The firmware connects to the broker by `.local` mDNS hostname. Android's resolve
 `mqtt-broker.local`. If another phone can't, set an IP as `broker_host` in `cfg.toml`, let the user
 enter one, or add mDNS discovery with the `mdns-sd` crate.
 
-Config lives in `cfg.toml` (gitignored; copy `cfg.toml.example`), section `[esp32-relay-android]`:
+`cfg.toml` (gitignored; copy `cfg.toml.example`), section `[esp32-relay-android]`, sets the defaults:
 `broker_host`, `broker_port`, `client_id_prefix`, `topic_relay_prefix`, `topic_status`. Without the
-file, the defaults in `src/config.rs` apply. The client ID gets a random suffix per launch.
+file, the defaults in `src/config.rs` apply. The user can override host, port and topics on the
+Settings screen (an IP works when `.local` doesn't resolve).
 
 ## Android specifics
 

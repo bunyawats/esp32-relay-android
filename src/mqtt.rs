@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use rumqttc::{AsyncClient, Event, MqttOptions, Packet, QoS};
 
-use crate::config::Settings;
 use crate::protocol::{Liveness, Status};
+use crate::settings::Settings;
 
 const KEEP_ALIVE: Duration = Duration::from_secs(15);
 const RECONNECT_DELAY: Duration = Duration::from_secs(2);
@@ -31,10 +31,31 @@ pub enum MqttEvent {
     Liveness(Liveness),
 }
 
-/// Handle to the running MQTT task. Keep it alive for the lifetime of the app.
+/// Handle to the running MQTT task. Dropping it (or calling `stop`) shuts the task down.
 pub struct MqttHandle {
     pub client: AsyncClient,
-    _thread: std::thread::JoinHandle<()>,
+    shutdown: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
+impl MqttHandle {
+    /// Stops the task: the event loop exits, the socket closes and the thread ends. Doesn't
+    /// block; events already posted to the UI may still arrive.
+    pub fn stop(mut self) {
+        self.signal_shutdown();
+    }
+
+    fn signal_shutdown(&mut self) {
+        if let Some(tx) = self.shutdown.take() {
+            // Err means the task has already ended, which is what we want anyway.
+            let _ = tx.send(());
+        }
+    }
+}
+
+impl Drop for MqttHandle {
+    fn drop(&mut self) {
+        self.signal_shutdown();
+    }
 }
 
 /// Tracks when the last status arrived and which liveness was last reported.
@@ -77,6 +98,7 @@ where
     let tracker = Arc::new(Mutex::new(LivenessTracker::default()));
     let status_topic = settings.topics.status().to_owned();
     let loop_client = client.clone();
+    let (shutdown_tx, mut shutdown_rx) = tokio::sync::oneshot::channel::<()>();
 
     let thread = std::thread::Builder::new()
         .name("mqtt".to_owned())
@@ -105,7 +127,14 @@ where
                     settings.client_id
                 );
                 loop {
-                    match eventloop.poll().await {
+                    let polled = tokio::select! {
+                        _ = &mut shutdown_rx => {
+                            log::info!("MQTT task stopping");
+                            break;
+                        }
+                        polled = eventloop.poll() => polled,
+                    };
+                    match polled {
                         Ok(Event::Incoming(Packet::ConnAck(_))) => {
                             log::info!("MQTT connected; subscribing to {status_topic}");
                             sink(MqttEvent::BrokerConnected);
@@ -159,9 +188,11 @@ where
             });
         })?;
 
+    // The thread ends by itself after shutdown; nothing needs to join it.
+    drop(thread);
     Ok(MqttHandle {
         client,
-        _thread: thread,
+        shutdown: Some(shutdown_tx),
     })
 }
 

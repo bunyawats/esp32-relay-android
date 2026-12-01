@@ -1,9 +1,10 @@
-//! Compile-time configuration from `cfg.toml` (gitignored; see `cfg.toml.example`).
+//! Compile-time defaults from `cfg.toml` (gitignored; see `cfg.toml.example`). The user can
+//! override them on the settings screen (see `settings.rs`).
 
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 
-use crate::protocol::{ProtocolError, Topics};
+use crate::settings::StoredSettings;
 
 #[toml_cfg::toml_config]
 pub struct Config {
@@ -19,27 +20,24 @@ pub struct Config {
     topic_status: &'static str,
 }
 
-/// Validated runtime settings for the MQTT connection.
-#[derive(Debug, Clone)]
-pub struct Settings {
-    pub broker_host: String,
-    pub broker_port: u16,
-    pub client_id: String,
-    pub topics: Topics,
-}
-
-impl Settings {
-    pub fn from_config(cfg: &Config) -> Result<Self, ProtocolError> {
-        Ok(Self {
-            broker_host: cfg.broker_host.to_owned(),
-            broker_port: cfg.broker_port,
-            client_id: format!("{}-{:08x}", cfg.client_id_prefix, random_u32()),
-            topics: Topics::new(cfg.topic_relay_prefix, cfg.topic_status)?,
-        })
+/// Default settings from `cfg.toml`, keeping `client_id` if one exists already.
+pub fn default_settings(client_id: Option<&str>) -> StoredSettings {
+    StoredSettings {
+        broker_host: CONFIG.broker_host.to_owned(),
+        broker_port: CONFIG.broker_port,
+        topic_relay_prefix: CONFIG.topic_relay_prefix.to_owned(),
+        topic_status: CONFIG.topic_status.to_owned(),
+        client_id: client_id.map_or_else(new_client_id, str::to_owned),
     }
 }
 
-/// A random suffix without an extra dependency: `RandomState` is seeded randomly per process.
+/// A unique client ID: the configured prefix plus a random suffix. If the app reused the
+/// firmware's client ID, the broker would kick one of them off.
+pub fn new_client_id() -> String {
+    format!("{}-{:08x}", CONFIG.client_id_prefix, random_u32())
+}
+
+/// A random number without an extra dependency: `RandomState` is seeded randomly per process.
 fn random_u32() -> u32 {
     let mut hasher = RandomState::new().build_hasher();
     hasher.write_u8(0);

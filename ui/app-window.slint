@@ -1,4 +1,4 @@
-import { VerticalBox, HorizontalBox, Button } from "std-widgets.slint";
+import { VerticalBox, HorizontalBox, Button, LineEdit } from "std-widgets.slint";
 
 export struct RelayRow {
     label: string,
@@ -27,6 +27,18 @@ export component AppWindow inherits Window {
     // relay is 1-based, matching the MQTT topic.
     callback send-command(relay: int, command: RelayCommand);
 
+    // Settings screen. Rust fills the fields in open-settings and reads them in save-settings.
+    in-out property <bool> show-settings: false;
+    in-out property <string> form-host;
+    in-out property <string> form-port;
+    in-out property <string> form-relay-prefix;
+    in-out property <string> form-status-topic;
+    in property <string> client-id;
+    in property <string> settings-error: "";
+    callback open-settings();
+    callback save-settings();
+    callback reset-settings();
+
     // Commands are only useful when they can reach the board right now.
     property <bool> can-send: root.broker-ok && root.liveness == "online";
 
@@ -38,11 +50,84 @@ export component AppWindow inherits Window {
         padding-right: root.safe-area-insets.right + 12px;
         alignment: start;
 
-        Text {
-            text: "ESP32 Relay";
-            font-size: 24px;
-            font-weight: 700;
+        HorizontalBox {
+            padding: 0;
+            Text {
+                text: root.show-settings ? "Broker settings" : "ESP32 Relay";
+                font-size: 24px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+            if !root.show-settings: Button {
+                text: "Settings";
+                horizontal-stretch: 0;
+                clicked => { root.open-settings(); }
+            }
         }
+
+        if root.show-settings: VerticalBox {
+            padding: 0;
+            Text { text: "Broker host (name or IP)"; }
+            host-edit := LineEdit {
+                text <=> root.form-host;
+                placeholder-text: "mqtt-broker.local";
+            }
+            Text { text: "Port"; }
+            port-edit := LineEdit {
+                text <=> root.form-port;
+                input-type: number;
+                placeholder-text: "1883";
+            }
+            Text { text: "Command topic prefix (relay n is <prefix>/n)"; }
+            prefix-edit := LineEdit {
+                text <=> root.form-relay-prefix;
+                placeholder-text: "esp32/relay";
+            }
+            Text { text: "Status topic"; }
+            status-edit := LineEdit {
+                text <=> root.form-status-topic;
+                placeholder-text: "esp32/relay_status";
+            }
+            Text {
+                text: "Client ID: " + root.client-id;
+                color: #757575;
+            }
+            if root.settings-error != "": Text {
+                text: root.settings-error;
+                color: #c62828;
+                wrap: word-wrap;
+            }
+            HorizontalBox {
+                padding: 0;
+                Button {
+                    text: "Save & reconnect";
+                    primary: true;
+                    clicked => {
+                        // Losing focus commits text the keyboard is still composing (Android);
+                        // without this, the last word typed can be missing from the field.
+                        host-edit.clear-focus();
+                        port-edit.clear-focus();
+                        prefix-edit.clear-focus();
+                        status-edit.clear-focus();
+                        root.save-settings();
+                    }
+                }
+                Button {
+                    text: "Cancel";
+                    clicked => {
+                        root.show-settings = false;
+                    }
+                }
+            }
+            Button {
+                text: "Reset fields to defaults";
+                clicked => { root.reset-settings(); }
+            }
+        }
+
+        if !root.show-settings: VerticalBox {
+        padding: 0;
+        alignment: start;
         Text {
             text: root.broker-text;
             color: root.broker-ok ? #2e7d32 : #b26a00;
@@ -111,6 +196,7 @@ export component AppWindow inherits Window {
             text: root.error-text;
             color: #c62828;
             wrap: word-wrap;
+        }
         }
     }
 }
