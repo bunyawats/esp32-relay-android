@@ -17,8 +17,8 @@ in its `src/main.rs` is `publish_status`, `parse_relay_topic` and `HEARTBEAT_SEC
 broker, shows relay states and board online/offline, sends On/Off/Toggle per relay (buttons enabled
 only while the broker is connected and the board is online), shows the board's rejections, and has a
 broker settings screen saved to internal storage. Milestone 6 is optional and lives in the firmware
-repo. Lifecycle (Pause/Resume) isn't handled yet: when the phone locks, Android aborts the socket
-(`os error 103`) and rumqttc reconnects about 2s later.
+repo. Lifecycle is handled: on Android `Pause` the app stops the MQTT task (no socket held in the
+background) and on `Resume` it reconnects and shows "unknown" until fresh status arrives.
 
 Code map:
 - `src/protocol.rs`: pure MQTT contract (topics, status parsing, offline rule), unit-tested.
@@ -26,7 +26,9 @@ Code map:
 - `src/config.rs`: `cfg.toml` defaults via toml-cfg, client-ID generation.
 - `src/mqtt.rs`: tokio thread, rumqttc loop, liveness watchdog, `stop()`. Reports `MqttEvent`s
   through a callback, no Slint imports.
-- `src/lib.rs`: Slint glue (`App` state). Reconnecting bumps a generation counter so events from the
+- `src/lib.rs`: Slint glue (`App` state). `android_main` uses `init_with_event_listener` and
+  forwards Pause/Resume to `on_lifecycle`, which runs on the UI thread. Android sends a Resume at
+  startup too; `resume()` ignores it unless the app was paused. Reconnecting bumps a generation counter so events from the
   stopped task are ignored.
 
 Settings live in `files/settings.json` in the app's internal storage, written on first launch so

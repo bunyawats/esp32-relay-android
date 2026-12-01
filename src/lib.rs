@@ -3,7 +3,7 @@ pub mod mqtt;
 pub mod protocol;
 pub mod settings;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -18,6 +18,31 @@ use crate::settings::StoredSettings;
 
 slint::include_modules!();
 
+/// App lifecycle changes the platform layer reports (Android Pause/Resume).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lifecycle {
+    Paused,
+    Resumed,
+}
+
+/// Receives lifecycle changes on the UI thread.
+type LifecycleHandler = Box<dyn Fn(Lifecycle)>;
+
+thread_local! {
+    /// Set by `run` while the app is running; called on the UI thread.
+    static LIFECYCLE_HANDLER: RefCell<Option<LifecycleHandler>> = RefCell::new(None);
+}
+
+/// Forwards a lifecycle change to the running app. Call it on the UI thread; it does nothing
+/// before `run` has set up the app.
+pub fn on_lifecycle(event: Lifecycle) {
+    LIFECYCLE_HANDLER.with(|handler| {
+        if let Some(handler) = handler.borrow().as_ref() {
+            handler(event);
+        }
+    });
+}
+
 /// A running MQTT connection and the topics it was started with.
 struct Connection {
     handle: MqttHandle,
@@ -31,8 +56,10 @@ struct App {
     data_dir: Option<PathBuf>,
     stored: RefCell<StoredSettings>,
     connection: RefCell<Option<Connection>>,
-    /// Bumped on every reconnect; events from an older MQTT task are dropped.
+    /// Bumped on every reconnect and pause; events from an older MQTT task are dropped.
     generation: Arc<AtomicU64>,
+    /// True between Pause and Resume, while no connection is held.
+    paused: Cell<bool>,
 }
 
 /// Creates the main window, starts the MQTT task, and runs the Slint event loop until the window
@@ -47,6 +74,7 @@ pub fn run(data_dir: Option<PathBuf>) -> Result<(), slint::PlatformError> {
         stored: RefCell::new(stored),
         connection: RefCell::new(None),
         generation: Arc::new(AtomicU64::new(0)),
+        paused: Cell::new(false),
     });
 
     {
@@ -66,12 +94,23 @@ pub fn run(data_dir: Option<PathBuf>) -> Result<(), slint::PlatformError> {
         window.on_reset_settings(move || app.reset_settings());
     }
 
+    {
+        let app = Rc::clone(&app);
+        LIFECYCLE_HANDLER.with(|handler| {
+            *handler.borrow_mut() = Some(Box::new(move |event| match event {
+                Lifecycle::Paused => app.pause(),
+                Lifecycle::Resumed => app.resume(),
+            }));
+        });
+    }
+
     app.connect();
     if let Some(e) = load_error {
         window.set_error_text(e.into());
     }
 
     let result = window.run();
+    LIFECYCLE_HANDLER.with(|handler| handler.borrow_mut().take());
     if let Some(connection) = app.connection.borrow_mut().take() {
         connection.handle.stop();
     }
@@ -108,6 +147,33 @@ fn load_settings(data_dir: Option<&std::path::Path>) -> (StoredSettings, Option<
 }
 
 impl App {
+    /// The app went to the background: drop the connection instead of letting Android abort the
+    /// socket. Status isn't retained, so nothing seen now would be trusted after resuming anyway.
+    fn pause(&self) {
+        if self.paused.replace(true) {
+            return;
+        }
+        log::info!("Paused: disconnecting from the broker");
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        if let Some(connection) = self.connection.borrow_mut().take() {
+            connection.handle.stop();
+        }
+        if let Some(window) = self.window.upgrade() {
+            window.set_broker_ok(false);
+            window.set_broker_text("Paused".into());
+            window.set_liveness("unknown".into());
+        }
+    }
+
+    /// Back in the foreground: reconnect and show "unknown" until fresh status arrives. The
+    /// Resume that Android sends at startup is ignored, since `run` already connected.
+    fn resume(self: &Rc<Self>) {
+        if self.paused.replace(false) {
+            log::info!("Resumed: reconnecting");
+            self.connect();
+        }
+    }
+
     /// (Re)starts the MQTT task with the current settings. The UI shows "unknown" until a fresh
     /// status arrives.
     fn connect(self: &Rc<Self>) {
@@ -333,7 +399,16 @@ fn android_main(app: slint::android::AndroidApp) {
     if data_dir.is_none() {
         log::warn!("No internal data path; settings won't be saved");
     }
-    if let Err(e) = slint::android::init(app) {
+    // Lifecycle events arrive on the Slint event loop thread, where `run` installs the handler.
+    let listener = |event: &slint::android::android_activity::PollEvent<'_>| {
+        use slint::android::android_activity::{MainEvent, PollEvent};
+        match event {
+            PollEvent::Main(MainEvent::Pause) => on_lifecycle(Lifecycle::Paused),
+            PollEvent::Main(MainEvent::Resume { .. }) => on_lifecycle(Lifecycle::Resumed),
+            _ => {}
+        }
+    };
+    if let Err(e) = slint::android::init_with_event_listener(app, listener) {
         log::error!("failed to initialise the Slint Android backend: {e}");
         return;
     }
