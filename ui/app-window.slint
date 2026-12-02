@@ -1,8 +1,95 @@
-import { VerticalBox, HorizontalBox, Button, LineEdit } from "std-widgets.slint";
+import { VerticalBox, HorizontalBox, Button, LineEdit, ScrollView } from "std-widgets.slint";
+
+export enum IconKind { bulb, switch, fan }
 
 export struct RelayRow {
-    label: string,
+    // What to show: the user's name, or "Relay n".
+    name: string,
+    icon: IconKind,
     on: bool,
+}
+
+// One relay on the settings screen. An empty name means the default "Relay n".
+export struct RelayForm {
+    name: string,
+    icon: IconKind,
+}
+
+// Material Icons "lightbulb" and "lightbulb_outline" (Apache 2.0), 24x24 viewbox.
+component BulbIcon inherits Rectangle {
+    in property <bool> on;
+    in property <bool> known;
+    width: 48px;
+    height: 48px;
+    // Soft glow behind a lit bulb.
+    Rectangle {
+        width: 44px;
+        height: 44px;
+        border-radius: 22px;
+        background: root.known && root.on ? #fff3c4 : transparent;
+        animate background { duration: 150ms; }
+    }
+    Path {
+        width: 34px;
+        height: 34px;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: !root.known ? #d0d0d0 : root.on ? #f9a825 : #8a8a8a;
+        commands: root.known && root.on
+            ? "M9 21c0 .55.45 1 1 1h4c.55 0 1-.45 1-1v-1H9v1zm3-19C8.14 2 5 5.14 5 9c0 2.38 1.19 4.47 3 5.74V17c0 .55.45 1 1 1h6c.55 0 1-.45 1-1v-2.26c1.81-1.27 3-3.36 3-5.74 0-3.86-3.14-7-7-7z"
+            : "M9 21c0 .55.45 1 1 1h4c.55 0 1-.45 1-1v-1H9v1zm3-19C8.14 2 5 5.14 5 9c0 2.38 1.19 4.47 3 5.74V17c0 .55.45 1 1 1h6c.55 0 1-.45 1-1v-2.26c1.81-1.27 3-3.36 3-5.74 0-3.86-3.14-7-7-7zm2.85 11.1l-.85.6V16h-4v-2.3l-.85-.6C7.8 12.16 7 10.63 7 9c0-2.76 2.24-5 5-5s5 2.24 5 5c0 1.63-.8 3.16-2.15 4.1z";
+    }
+}
+
+// A toggle switch drawn as a picture of the relay state (it only moves when the board reports).
+component SwitchIcon inherits Rectangle {
+    in property <bool> on;
+    in property <bool> known;
+    width: 56px;
+    height: 48px;
+    Rectangle {
+        width: 52px;
+        height: 30px;
+        border-radius: 15px;
+        background: !root.known ? #e0e0e0 : root.on ? #2e7d32 : #9e9e9e;
+        animate background { duration: 150ms; }
+        Rectangle {
+            width: 24px;
+            height: 24px;
+            y: 3px;
+            // Centred while the state is unknown.
+            x: !root.known ? 14px : root.on ? 25px : 3px;
+            border-radius: 12px;
+            background: white;
+            drop-shadow-blur: 2px;
+            drop-shadow-color: #00000040;
+            animate x { duration: 150ms; easing: ease-in-out; }
+        }
+    }
+}
+
+// An electric fan that spins while the relay is on.
+component FanIcon inherits Rectangle {
+    in property <bool> on;
+    in property <bool> known;
+    width: 48px;
+    height: 48px;
+    property <bool> spinning: root.known && root.on;
+    Rectangle {
+        width: 44px;
+        height: 44px;
+        border-radius: 22px;
+        background: root.spinning ? #dbeefe : transparent;
+        animate background { duration: 150ms; }
+    }
+    Image {
+        width: 34px;
+        height: 34px;
+        source: @image-url("icons/fan.svg");
+        colorize: !root.known ? #d0d0d0 : root.on ? #1e88e5 : #8a8a8a;
+        // About one turn per second; animation-tick() only redraws while it is in use.
+        rotation-angle: root.spinning ? animation-tick() / 1000ms * 360deg : 0deg;
+    }
 }
 
 export enum RelayCommand { on, off, toggle }
@@ -29,6 +116,8 @@ export component AppWindow inherits Window {
 
     // Settings screen. Rust fills the fields in open-settings and reads them in save-settings.
     in-out property <bool> show-settings: false;
+    // relay n is form-relays[n - 1]; empty until the board has said how many relays it has.
+    in-out property <[RelayForm]> form-relays: [];
     in-out property <string> form-host;
     in-out property <string> form-port;
     in-out property <string> form-relay-prefix;
@@ -49,12 +138,12 @@ export component AppWindow inherits Window {
         padding-bottom: root.safe-area-insets.bottom + 12px;
         padding-left: root.safe-area-insets.left + 12px;
         padding-right: root.safe-area-insets.right + 12px;
-        alignment: start;
 
         HorizontalBox {
             padding: 0;
+            vertical-stretch: 0;
             Text {
-                text: root.show-settings ? "Broker settings" : "ESP32 Relay";
+                text: root.show-settings ? "Settings" : "ESP32 Relay";
                 font-size: 24px;
                 font-weight: 700;
                 vertical-alignment: center;
@@ -66,144 +155,218 @@ export component AppWindow inherits Window {
             }
         }
 
-        if root.show-settings: VerticalBox {
-            padding: 0;
-            Text { text: "Broker host (name or IP)"; }
-            host-edit := LineEdit {
-                text <=> root.form-host;
-                placeholder-text: "mqtt-broker.local";
-            }
-            Text { text: "Port"; }
-            port-edit := LineEdit {
-                text <=> root.form-port;
-                input-type: number;
-                placeholder-text: "1883";
-            }
-            Text { text: "Command topic prefix (relay n is <prefix>/n)"; }
-            prefix-edit := LineEdit {
-                text <=> root.form-relay-prefix;
-                placeholder-text: "esp32/relay";
-            }
-            Text { text: "Status topic"; }
-            status-edit := LineEdit {
-                text <=> root.form-status-topic;
-                placeholder-text: "esp32/relay_status";
-            }
-            Text { text: "Availability topic (online/offline, the board's Last Will)"; }
-            availability-edit := LineEdit {
-                text <=> root.form-availability-topic;
-                placeholder-text: "esp32/relay_online";
-            }
-            Text {
-                text: "Client ID: " + root.client-id;
-                color: #757575;
-            }
-            if root.settings-error != "": Text {
-                text: root.settings-error;
-                color: #c62828;
-                wrap: word-wrap;
-            }
-            HorizontalBox {
+        if root.show-settings: ScrollView {
+            vertical-stretch: 1;
+            VerticalBox {
                 padding: 0;
-                Button {
-                    text: "Save & reconnect";
-                    primary: true;
-                    clicked => {
-                        // Losing focus commits text the keyboard is still composing (Android);
-                        // without this, the last word typed can be missing from the field.
-                        host-edit.clear-focus();
-                        port-edit.clear-focus();
-                        prefix-edit.clear-focus();
-                        status-edit.clear-focus();
-                        availability-edit.clear-focus();
-                        root.save-settings();
+                alignment: start;
+
+                Text {
+                    text: "Relays";
+                    font-size: 18px;
+                    font-weight: 600;
+                }
+                if root.form-relays.length == 0: Text {
+                    text: "Relay names can be set once the board has reported its relays.";
+                    color: #757575;
+                    wrap: word-wrap;
+                }
+                for relay[index] in root.form-relays: VerticalBox {
+                    padding-left: 0;
+                    padding-right: 0;
+                    Text { text: "Relay " + (index + 1) + ": name and icon"; }
+                    LineEdit {
+                        text <=> relay.name;
+                        placeholder-text: "Relay " + (index + 1);
+                    }
+                    HorizontalBox {
+                        padding-left: 0;
+                        padding-right: 0;
+                        Button {
+                            text: "Light bulb";
+                            primary: relay.icon == IconKind.bulb;
+                            clicked => { relay.icon = IconKind.bulb; }
+                        }
+                        Button {
+                            text: "Switch";
+                            primary: relay.icon == IconKind.switch;
+                            clicked => { relay.icon = IconKind.switch; }
+                        }
+                        Button {
+                            text: "Fan";
+                            primary: relay.icon == IconKind.fan;
+                            clicked => { relay.icon = IconKind.fan; }
+                        }
                     }
                 }
+
+                Text {
+                    text: "Broker";
+                    font-size: 18px;
+                    font-weight: 600;
+                }
+                Text { text: "Broker host (name or IP)"; }
+                host-edit := LineEdit {
+                    text <=> root.form-host;
+                    placeholder-text: "mqtt-broker.local";
+                }
+                Text { text: "Port"; }
+                port-edit := LineEdit {
+                    text <=> root.form-port;
+                    input-type: number;
+                    placeholder-text: "1883";
+                }
+                Text { text: "Command topic prefix (relay n is <prefix>/n)"; }
+                prefix-edit := LineEdit {
+                    text <=> root.form-relay-prefix;
+                    placeholder-text: "esp32/relay";
+                }
+                Text { text: "Status topic"; }
+                status-edit := LineEdit {
+                    text <=> root.form-status-topic;
+                    placeholder-text: "esp32/relay_status";
+                }
+                Text { text: "Availability topic (online/offline, the board's Last Will)"; }
+                availability-edit := LineEdit {
+                    text <=> root.form-availability-topic;
+                    placeholder-text: "esp32/relay_online";
+                }
+                Text {
+                    text: "Client ID: " + root.client-id;
+                    color: #757575;
+                }
                 Button {
-                    text: "Cancel";
-                    clicked => {
-                        root.show-settings = false;
+                    text: "Reset broker fields to defaults";
+                    clicked => { root.reset-settings(); }
+                }
+
+                if root.settings-error != "": Text {
+                    text: root.settings-error;
+                    color: #c62828;
+                    wrap: word-wrap;
+                }
+                HorizontalBox {
+                    padding: 0;
+                    Button {
+                        text: "Save";
+                        primary: true;
+                        clicked => {
+                            // Losing focus commits text the keyboard is still composing (Android);
+                            // without this, the last word typed can be missing from the field.
+                            // Focusing focus-sink also takes focus from the relay name fields,
+                            // which can't be named from here because they are repeated.
+                            host-edit.clear-focus();
+                            port-edit.clear-focus();
+                            prefix-edit.clear-focus();
+                            status-edit.clear-focus();
+                            availability-edit.clear-focus();
+                            focus-sink.focus();
+                            root.save-settings();
+                        }
+                    }
+                    Button {
+                        text: "Cancel";
+                        clicked => {
+                            root.show-settings = false;
+                        }
                     }
                 }
-            }
-            Button {
-                text: "Reset fields to defaults";
-                clicked => { root.reset-settings(); }
+                focus-sink := FocusScope {
+                    height: 0px;
+                }
             }
         }
 
         if !root.show-settings: VerticalBox {
-        padding: 0;
-        alignment: start;
-        Text {
-            text: root.broker-text;
-            color: root.broker-ok ? #2e7d32 : #b26a00;
-        }
-        Text {
-            text: "Board: " + root.liveness;
-            font-weight: 600;
-            color: root.liveness == "online" ? #2e7d32 : root.liveness == "offline" ? #c62828 : #757575;
-        }
+            padding: 0;
+            alignment: start;
+            vertical-stretch: 1;
+            Text {
+                text: root.broker-text;
+                color: root.broker-ok ? #2e7d32 : #b26a00;
+            }
+            Text {
+                text: "Board: " + root.liveness;
+                font-weight: 600;
+                color: root.liveness == "online" ? #2e7d32 : root.liveness == "offline" ? #c62828 : #757575;
+            }
 
-        if root.relays.length == 0: Text {
-            text: "Waiting for the board's status (up to 30 s)…";
-            color: #757575;
-        }
-        for relay[index] in root.relays: VerticalBox {
-            padding-left: 0;
-            padding-right: 0;
-            HorizontalBox {
+            if root.relays.length == 0: Text {
+                text: "Waiting for the board's status (up to 30 s)…";
+                color: #757575;
+            }
+            for relay[index] in root.relays: VerticalBox {
                 padding-left: 0;
                 padding-right: 0;
-                Text {
-                    text: relay.label;
-                    font-size: 18px;
-                    vertical-alignment: center;
+                // Relay state is only trustworthy while the board is online.
+                property <bool> known: root.liveness == "online";
+                HorizontalBox {
+                    padding-left: 0;
+                    padding-right: 0;
+                    // Tapping the icon toggles the relay; it changes when the board's echo arrives.
+                    TouchArea {
+                        width: 56px;
+                        height: 48px;
+                        enabled: root.can-send;
+                        clicked => { root.send-command(index + 1, RelayCommand.toggle); }
+                        if relay.icon == IconKind.bulb: BulbIcon {
+                            on: relay.on;
+                            known: known;
+                        }
+                        if relay.icon == IconKind.switch: SwitchIcon {
+                            on: relay.on;
+                            known: known;
+                        }
+                        if relay.icon == IconKind.fan: FanIcon {
+                            on: relay.on;
+                            known: known;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Text {
+                            text: relay.name;
+                            font-size: 18px;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: !known ? "Unknown" : relay.on ? "On" : "Off";
+                            font-size: 13px;
+                            color: !known ? #9e9e9e : relay.on ? #2e7d32 : #757575;
+                        }
+                    }
                 }
-                Rectangle {
-                    width: 72px;
-                    height: 28px;
-                    border-radius: 14px;
-                    // Relay state is only trustworthy while the board is online.
-                    background: root.liveness != "online" ? #bdbdbd : relay.on ? #2e7d32 : #616161;
-                    Text {
-                        text: root.liveness != "online" ? "?" : relay.on ? "ON" : "OFF";
-                        color: white;
-                        font-weight: 700;
+                HorizontalBox {
+                    padding-left: 0;
+                    padding-right: 0;
+                    Button {
+                        text: "On";
+                        enabled: root.can-send;
+                        clicked => { root.send-command(index + 1, RelayCommand.on); }
+                    }
+                    Button {
+                        text: "Off";
+                        enabled: root.can-send;
+                        clicked => { root.send-command(index + 1, RelayCommand.off); }
+                    }
+                    Button {
+                        text: "Toggle";
+                        enabled: root.can-send;
+                        clicked => { root.send-command(index + 1, RelayCommand.toggle); }
                     }
                 }
             }
-            HorizontalBox {
-                padding-left: 0;
-                padding-right: 0;
-                Button {
-                    text: "On";
-                    enabled: root.can-send;
-                    clicked => { root.send-command(index + 1, RelayCommand.on); }
-                }
-                Button {
-                    text: "Off";
-                    enabled: root.can-send;
-                    clicked => { root.send-command(index + 1, RelayCommand.off); }
-                }
-                Button {
-                    text: "Toggle";
-                    enabled: root.can-send;
-                    clicked => { root.send-command(index + 1, RelayCommand.toggle); }
-                }
-            }
-        }
 
-        if root.info-text != "": Text {
-            text: root.info-text;
-            color: #757575;
-            wrap: word-wrap;
-        }
-        if root.error-text != "": Text {
-            text: root.error-text;
-            color: #c62828;
-            wrap: word-wrap;
-        }
+            if root.info-text != "": Text {
+                text: root.info-text;
+                color: #757575;
+                wrap: word-wrap;
+            }
+            if root.error-text != "": Text {
+                text: root.error-text;
+                color: #c62828;
+                wrap: word-wrap;
+            }
         }
     }
 }

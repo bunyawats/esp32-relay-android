@@ -8,18 +8,21 @@ The board runs the firmware from
 [bunyawats/esp32-mqtt-4-relay](https://github.com/bunyawats/esp32-mqtt-4-relay), which defines the
 MQTT contract this app follows.
 
-<img src="docs/screenshot.png" alt="The app showing relay 1 on and relay 2 off, with the board online" width="300">
+<img src="docs/screenshot.png" alt="The app with the board online: Lamp shown as a spinning fan and Fan as a toggle switch, both on, each with On, Off and Toggle buttons" width="360">
 
 ## Features
 
 - Shows each relay's state and whether the board is online, as soon as the app opens (the board
   publishes a retained status).
-- On / Off / Toggle buttons per relay. The switch only changes when the board confirms it; the app
-  never flips it on its own.
+- Each relay is shown as a light bulb, a toggle switch or an electric fan (which spins while on),
+  with a name of your choice (e.g. "Lamp"), both set on the Settings screen.
+- Tap the icon to toggle a relay, or use the On / Off / Toggle buttons. The icon only changes when
+  the board confirms; the app never flips it on its own.
 - Shows the board's rejections (`rejected_invalid_relay`, `rejected_invalid_command`).
 - Detects a dropped board through its Last Will (`offline` on `esp32/relay_online`), with a 70s
   heartbeat timeout as a backstop.
-- A Settings screen for the broker host, port and topic names, saved in the app's internal storage.
+- A Settings screen for relay names and icons and for the broker host, port and topic names, saved
+  in the app's internal storage.
 - Disconnects when the app goes to the background and reconnects when it comes back.
 
 ## MQTT topics

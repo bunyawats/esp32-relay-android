@@ -31,6 +31,7 @@ pub fn default_settings(client_id: Option<&str>) -> StoredSettings {
         topic_status: CONFIG.topic_status.to_owned(),
         topic_availability: CONFIG.topic_availability.to_owned(),
         client_id: client_id.map_or_else(new_client_id, str::to_owned),
+        relays: Vec::new(),
     }
 }
 

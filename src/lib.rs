@@ -14,7 +14,7 @@ use slint::{Model, ModelRc, SharedString, VecModel};
 
 use crate::mqtt::{MqttEvent, MqttHandle};
 use crate::protocol::{Command, Liveness, Reason, Status, Topics};
-use crate::settings::StoredSettings;
+use crate::settings::{RelayIcon, StoredSettings};
 
 slint::include_modules!();
 
@@ -31,6 +31,8 @@ type LifecycleHandler = Box<dyn Fn(Lifecycle)>;
 thread_local! {
     /// Set by `run` while the app is running; called on the UI thread.
     static LIFECYCLE_HANDLER: RefCell<Option<LifecycleHandler>> = RefCell::new(None);
+    /// The running app, for MQTT events posted to the UI thread. Set by `run`.
+    static APP: RefCell<Option<Rc<App>>> = const { RefCell::new(None) };
 }
 
 /// Forwards a lifecycle change to the running app. Call it on the UI thread; it does nothing
@@ -93,6 +95,7 @@ pub fn run(data_dir: Option<PathBuf>) -> Result<(), slint::PlatformError> {
         let app = Rc::clone(&app);
         window.on_reset_settings(move || app.reset_settings());
     }
+    APP.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&app)));
 
     {
         let app = Rc::clone(&app);
@@ -111,6 +114,7 @@ pub fn run(data_dir: Option<PathBuf>) -> Result<(), slint::PlatformError> {
 
     let result = window.run();
     LIFECYCLE_HANDLER.with(|handler| handler.borrow_mut().take());
+    APP.with(|slot| slot.borrow_mut().take());
     if let Some(connection) = app.connection.borrow_mut().take() {
         connection.handle.stop();
     }
@@ -207,21 +211,21 @@ impl App {
         );
         let topics = settings.topics.clone();
 
-        let weak = self.window.clone();
         let current = Arc::clone(&self.generation);
         let spawned = mqtt::spawn(settings, move |event| {
             if current.load(Ordering::SeqCst) != generation {
                 return; // from a connection that has been replaced
             }
-            let weak = weak.clone();
             let current = Arc::clone(&current);
             // Runs on the MQTT thread; hand the update to the Slint event loop.
             let posted = slint::invoke_from_event_loop(move || {
                 if current.load(Ordering::SeqCst) != generation {
                     return;
                 }
-                if let Some(window) = weak.upgrade() {
-                    apply_event(&window, event);
+                // Cloned out so the slot isn't borrowed while the event is applied.
+                let app = APP.with(|slot| slot.borrow().clone());
+                if let Some(app) = app {
+                    app.apply_event(event);
                 }
             });
             if let Err(e) = posted {
@@ -285,7 +289,19 @@ impl App {
 
     fn open_settings(&self) {
         if let Some(window) = self.window.upgrade() {
-            fill_form(&window, &self.stored.borrow());
+            let stored = self.stored.borrow();
+            fill_form(&window, &stored);
+            // One entry per relay the board reported; none before the first status.
+            let forms: Vec<RelayForm> = (0..window.get_relays().row_count())
+                .map(|i| {
+                    let prefs = stored.relay_prefs(i);
+                    RelayForm {
+                        name: prefs.name.into(),
+                        icon: to_icon_kind(prefs.icon),
+                    }
+                })
+                .collect();
+            window.set_form_relays(ModelRc::from(Rc::new(VecModel::from(forms))));
             window.set_settings_error(SharedString::new());
             window.set_show_settings(true);
         }
@@ -305,7 +321,7 @@ impl App {
             return;
         };
         let client_id = self.stored.borrow().client_id.clone();
-        let stored = match StoredSettings::from_form(
+        let mut stored = match StoredSettings::from_form(
             &window.get_form_host(),
             &window.get_form_port(),
             &window.get_form_relay_prefix(),
@@ -319,6 +335,20 @@ impl App {
                 return;
             }
         };
+        let old = self.stored.borrow().clone();
+        // Relays the form doesn't list (the board reported fewer) keep their names.
+        stored.relays = old.relays.clone();
+        for (i, form) in window.get_form_relays().iter().enumerate() {
+            let icon = match form.icon {
+                IconKind::Bulb => RelayIcon::Bulb,
+                IconKind::Switch => RelayIcon::Switch,
+                IconKind::Fan => RelayIcon::Fan,
+            };
+            if let Err(e) = stored.set_relay(i, &form.name, icon) {
+                window.set_settings_error(format!("Relay {}: {e}", i + 1).into());
+                return;
+            }
+        }
         if let Some(dir) = &self.data_dir
             && let Err(e) = settings::save(dir, &stored)
         {
@@ -326,10 +356,26 @@ impl App {
             window.set_settings_error(format!("Could not save: {e}").into());
             return;
         }
-        log::info!("Settings saved; reconnecting to {}", stored.broker_host);
+        // Only reconnect when a broker field changed; a rename just redraws the rows.
+        let reconnect = old.validate().ok() != stored.validate().ok();
         *self.stored.borrow_mut() = stored;
         window.set_show_settings(false);
-        self.connect();
+        if reconnect {
+            log::info!("Settings saved; reconnecting");
+            self.connect();
+        } else {
+            log::info!("Relay names saved");
+            let states: Vec<bool> = window.get_relays().iter().map(|row| row.on).collect();
+            self.show_relays(&window, states.into_iter());
+        }
+    }
+}
+
+fn to_icon_kind(icon: RelayIcon) -> IconKind {
+    match icon {
+        RelayIcon::Bulb => IconKind::Bulb,
+        RelayIcon::Switch => IconKind::Switch,
+        RelayIcon::Fan => IconKind::Fan,
     }
 }
 
@@ -342,50 +388,79 @@ fn fill_form(window: &AppWindow, stored: &StoredSettings) {
     window.set_client_id(stored.client_id.as_str().into());
 }
 
-fn apply_event(window: &AppWindow, event: MqttEvent) {
-    match event {
-        MqttEvent::BrokerConnected => {
-            window.set_broker_ok(true);
-            window.set_broker_text("Connected to broker".into());
-        }
-        MqttEvent::BrokerError(e) => {
-            window.set_broker_ok(false);
-            window.set_broker_text(format!("Broker: {e} (retrying)").into());
-        }
-        MqttEvent::Status(status) => apply_status(window, &status),
-        MqttEvent::BadStatus(e) => window.set_error_text(format!("Ignored bad status: {e}").into()),
-        MqttEvent::Liveness(l) => window.set_liveness(
-            match l {
-                Liveness::Unknown => "unknown",
-                Liveness::Online => "online",
-                Liveness::Offline => "offline",
+impl App {
+    /// Applies an event from the current MQTT task. Runs on the UI thread.
+    fn apply_event(&self, event: MqttEvent) {
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        match event {
+            MqttEvent::BrokerConnected => {
+                window.set_broker_ok(true);
+                window.set_broker_text("Connected to broker".into());
             }
-            .into(),
-        ),
+            MqttEvent::BrokerError(e) => {
+                window.set_broker_ok(false);
+                window.set_broker_text(format!("Broker: {e} (retrying)").into());
+            }
+            MqttEvent::Status(status) => self.apply_status(&window, &status),
+            MqttEvent::BadStatus(e) => {
+                window.set_error_text(format!("Ignored bad status: {e}").into());
+            }
+            MqttEvent::Liveness(l) => window.set_liveness(
+                match l {
+                    Liveness::Unknown => "unknown",
+                    Liveness::Online => "online",
+                    Liveness::Offline => "offline",
+                }
+                .into(),
+            ),
+        }
     }
-}
 
-fn apply_status(window: &AppWindow, status: &Status) {
-    let rows: Vec<RelayRow> = status
-        .relays
-        .iter()
-        .enumerate()
-        .map(|(i, state)| RelayRow {
-            label: format!("Relay {}", i + 1).into(),
-            on: state.is_on(),
-        })
-        .collect();
-    window.set_relays(ModelRc::from(Rc::new(VecModel::from(rows))));
+    fn apply_status(&self, window: &AppWindow, status: &Status) {
+        self.show_relays(window, status.relays.iter().map(|state| state.is_on()));
 
-    if let Some(message) = status.rejection_message() {
-        window.set_info_text(SharedString::new());
-        window.set_error_text(message.into());
-    } else if matches!(
-        status.reason,
-        Reason::SwitchOn | Reason::SwitchOff | Reason::SwitchToggle
-    ) {
-        // The echo of a command (ours or anyone else's): nothing is pending any more.
-        window.set_info_text(SharedString::new());
+        if let Some(message) = status.rejection_message() {
+            window.set_info_text(SharedString::new());
+            window.set_error_text(message.into());
+        } else if matches!(
+            status.reason,
+            Reason::SwitchOn | Reason::SwitchOff | Reason::SwitchToggle
+        ) {
+            // The echo of a command (ours or anyone else's): nothing is pending any more.
+            window.set_info_text(SharedString::new());
+        }
+    }
+
+    /// Shows one row per relay state, with the saved names and icons.
+    fn show_relays(&self, window: &AppWindow, states: impl Iterator<Item = bool>) {
+        let stored = self.stored.borrow();
+        let rows: Vec<RelayRow> = states
+            .enumerate()
+            .map(|(i, on)| {
+                let prefs = stored.relay_prefs(i);
+                RelayRow {
+                    name: stored.relay_name(i).into(),
+                    icon: to_icon_kind(prefs.icon),
+                    on,
+                }
+            })
+            .collect();
+        // Update rows in place when the relay count is unchanged, so a switch icon animates
+        // instead of being rebuilt on every status.
+        let model = window.get_relays();
+        if let Some(existing) = model.as_any().downcast_ref::<VecModel<RelayRow>>()
+            && existing.row_count() == rows.len()
+        {
+            for (i, row) in rows.into_iter().enumerate() {
+                if existing.row_data(i).as_ref() != Some(&row) {
+                    existing.set_row_data(i, row);
+                }
+            }
+        } else {
+            window.set_relays(ModelRc::from(Rc::new(VecModel::from(rows))));
+        }
     }
 }
 
