@@ -1,4 +1,4 @@
-import { VerticalBox, HorizontalBox, Button, LineEdit, ScrollView } from "std-widgets.slint";
+import { VerticalBox, HorizontalBox, Button, LineEdit, ScrollView, ComboBox } from "std-widgets.slint";
 
 export enum IconKind { bulb, switch, fan }
 
@@ -175,27 +175,25 @@ export component AppWindow inherits Window {
                     padding-left: 0;
                     padding-right: 0;
                     Text { text: "Relay " + (index + 1) + ": name and icon"; }
-                    LineEdit {
-                        text <=> relay.name;
-                        placeholder-text: "Relay " + (index + 1);
-                    }
                     HorizontalBox {
                         padding-left: 0;
                         padding-right: 0;
-                        Button {
-                            text: "Light bulb";
-                            primary: relay.icon == IconKind.bulb;
-                            clicked => { relay.icon = IconKind.bulb; }
+                        LineEdit {
+                            horizontal-stretch: 1;
+                            text <=> relay.name;
+                            placeholder-text: "Relay " + (index + 1);
                         }
-                        Button {
-                            text: "Switch";
-                            primary: relay.icon == IconKind.switch;
-                            clicked => { relay.icon = IconKind.switch; }
-                        }
-                        Button {
-                            text: "Fan";
-                            primary: relay.icon == IconKind.fan;
-                            clicked => { relay.icon = IconKind.fan; }
+                        ComboBox {
+                            horizontal-stretch: 0;
+                            min-width: 130px;
+                            // Same order as IconKind.
+                            model: ["Light bulb", "Switch", "Fan"];
+                            current-index: relay.icon == IconKind.switch ? 1 : relay.icon == IconKind.fan ? 2 : 0;
+                            selected => {
+                                relay.icon = self.current-index == 1 ? IconKind.switch
+                                    : self.current-index == 2 ? IconKind.fan
+                                    : IconKind.bulb;
+                            }
                         }
                     }
                 }
