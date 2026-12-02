@@ -13,11 +13,12 @@ source of truth for the MQTT contract below. If the two disagree, check that rep
 Local checkout: `../esp32_mqtt_4_relay` (underscores, unlike the GitHub name). The relevant code
 in its `src/main.rs` is `publish_status`, `parse_relay_topic` and `HEARTBEAT_SECS`.
 
-**Current status:** milestones 1-5 done. On the phone (vivo V2610, Android 17) the app connects to the
+**Current status:** all 6 milestones done. On the phone (vivo V2610, Android 17) the app connects to the
 broker, shows relay states and board online/offline, sends On/Off/Toggle per relay (buttons enabled
 only while the broker is connected and the board is online), shows the board's rejections, and has a
-broker settings screen saved to internal storage. Milestone 6 is optional and lives in the firmware
-repo. Lifecycle is handled: on Android `Pause` the app stops the MQTT task (no socket held in the
+broker settings screen saved to internal storage. Milestone 6 (firmware `dc8ceef`:
+retained status and a Last Will on `esp32/relay_online`) is flashed and verified: the app shows relay
+states and "online" right at launch. Lifecycle is handled: on Android `Pause` the app stops the MQTT task (no socket held in the
 background) and on `Resume` it reconnects and shows "unknown" until fresh status arrives.
 
 Code map:
