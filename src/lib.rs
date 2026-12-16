@@ -1,4 +1,6 @@
 pub mod config;
+#[cfg(target_os = "android")]
+mod ble_spike;
 pub mod mqtt;
 pub mod protocol;
 pub mod settings;
@@ -94,6 +96,24 @@ pub fn run(data_dir: Option<PathBuf>) -> Result<(), slint::PlatformError> {
     {
         let app = Rc::clone(&app);
         window.on_reset_settings(move || app.reset_settings());
+    }
+    #[cfg(target_os = "android")]
+    {
+        let weak = window.as_weak();
+        window.on_ble_test(move || {
+            let Some(android) = ANDROID_APP.get().cloned() else {
+                return;
+            };
+            let weak = weak.clone();
+            ble_spike::start(android, move |line| {
+                let weak = weak.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(window) = weak.upgrade() {
+                        window.set_info_text(format!("BLE: {line}").into());
+                    }
+                });
+            });
+        });
     }
     APP.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&app)));
 
@@ -464,6 +484,10 @@ impl App {
     }
 }
 
+/// The Android app handle, for JNI calls that need the activity (BLE permissions).
+#[cfg(target_os = "android")]
+static ANDROID_APP: std::sync::OnceLock<slint::android::AndroidApp> = std::sync::OnceLock::new();
+
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
 fn android_main(app: slint::android::AndroidApp) {
@@ -472,6 +496,7 @@ fn android_main(app: slint::android::AndroidApp) {
             .with_max_level(log::LevelFilter::Info)
             .with_tag("esp32relay"),
     );
+    let _ = ANDROID_APP.set(app.clone());
     let data_dir = app.internal_data_path();
     if data_dir.is_none() {
         log::warn!("No internal data path; settings won't be saved");

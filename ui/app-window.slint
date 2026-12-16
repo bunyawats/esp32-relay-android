@@ -126,6 +126,8 @@ export component AppWindow inherits Window {
     in property <string> client-id;
     in property <string> settings-error: "";
     callback open-settings();
+    // Milestone 7 spike: runs the BLE test sequence (src/ble_spike.rs).
+    callback ble-test();
     callback save-settings();
     callback reset-settings();
 
@@ -147,6 +149,11 @@ export component AppWindow inherits Window {
                 font-size: 24px;
                 font-weight: 700;
                 vertical-alignment: center;
+            }
+            if !root.show-settings: Button {
+                text: "BLE test";
+                horizontal-stretch: 0;
+                clicked => { root.ble-test(); }
             }
             if !root.show-settings: Button {
                 text: "Settings";
