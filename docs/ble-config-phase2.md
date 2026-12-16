@@ -2,6 +2,12 @@
 
 Written 2026-12-16 from the firmware repo session. This is the next piece of work for this app.
 
+> **Status (2026-12-16): done.** Implemented in `src/ble_protocol.rs`, `src/ble.rs` and
+> `src/board_setup.rs`. Answers to the questions below: android-ble for GATT, `min_sdk` 31, and the
+> app offers to switch its own broker after a saved host/port change. What the board tests found is
+> in `CLAUDE.md`, section "Board setup (BLE)". Tests 1-5 below passed (3 and 5 in the spike);
+> changing `mqtt_host` from the app is still untried.
+
 ## What it is
 
 The relay board's firmware (`../esp32_mqtt_4_relay`, phase 1, merged as PR #5) can now change its
