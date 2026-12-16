@@ -13,7 +13,10 @@ source of truth for the MQTT contract below. If the two disagree, check that rep
 Local checkout: `../esp32_mqtt_4_relay` (underscores, unlike the GitHub name). The relevant code
 in its `src/main.rs` is `publish_status`, `parse_relay_topic` and `HEARTBEAT_SECS`.
 
-**Current status:** all 6 milestones done. On the phone (vivo V2610, Android 17) the app connects to the
+**Current status:** milestones 1-6 done; milestone 7 (BLE configuration screen) is next, see
+[`docs/ble-config-phase2.md`](docs/ble-config-phase2.md).
+
+Milestones 1-6: On the phone (vivo V2610, Android 17) the app connects to the
 broker, shows relay states and board online/offline, sends On/Off/Toggle per relay (buttons enabled
 only while the broker is connected and the board is online), shows the board's rejections, and has a
 settings screen (relay names and icons, broker) saved to internal storage. Each relay is drawn as a
@@ -208,6 +211,9 @@ For the global MQTT/broker troubleshooting skills, see the firmware repo's CLAUD
 4. On/Off/Toggle buttons per relay; show rejections.
 5. Broker settings screen + persistence; resolve the `.local` question.
 6. (Optional, firmware repo) retained status + Last Will, then simplify the app.
+7. BLE configuration screen (phase 2 of the firmware's `docs/ble-config.md`): scan, pair, read
+   `info`, edit and write the board's WiFi/MQTT settings. Handoff and open questions in
+   [`docs/ble-config-phase2.md`](docs/ble-config-phase2.md).
 
 ## Conventions
 
