@@ -1,3 +1,5 @@
+#[cfg(target_os = "android")]
+pub mod ble;
 pub mod ble_protocol;
 #[cfg(target_os = "android")]
 mod ble_spike;
