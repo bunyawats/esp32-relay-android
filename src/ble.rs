@@ -47,8 +47,9 @@ const PERMISSIONS: [&str; 3] = [
     "android.permission.ACCESS_FINE_LOCATION",
 ];
 
-/// What the UI asks the worker to do.
-#[derive(Debug, Clone)]
+/// What the UI asks the worker to do. `Debug` leaves out the settings values, which can
+/// include the WiFi password.
+#[derive(Clone)]
 pub enum BleCommand {
     /// Look for boards with their configuration window open.
     Scan,
@@ -58,6 +59,17 @@ pub enum BleCommand {
     /// Write settings to the connected board and wait for its `result`.
     Write(SettingsPatch),
     Disconnect,
+}
+
+impl std::fmt::Debug for BleCommand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Scan => f.write_str("Scan"),
+            Self::Connect(id) => write!(f, "Connect({id})"),
+            Self::Write(patch) => write!(f, "Write({})", field_names(patch)),
+            Self::Disconnect => f.write_str("Disconnect"),
+        }
+    }
 }
 
 /// What the worker reports.

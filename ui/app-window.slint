@@ -1,4 +1,4 @@
-import { VerticalBox, HorizontalBox, Button, LineEdit, ScrollView, ComboBox } from "std-widgets.slint";
+import { VerticalBox, HorizontalBox, Button, LineEdit, ScrollView, ComboBox, CheckBox } from "std-widgets.slint";
 
 export enum IconKind { bulb, switch, fan }
 
@@ -94,6 +94,14 @@ component FanIcon inherits Rectangle {
 
 export enum RelayCommand { on, off, toggle }
 
+// A board found by the Board setup scan.
+export struct BoardRow {
+    id: string,
+    name: string,
+    // e.g. "signal -62 dBm"
+    detail: string,
+}
+
 export component AppWindow inherits Window {
     title: "ESP32 Relay";
     preferred-width: 360px;
@@ -126,10 +134,44 @@ export component AppWindow inherits Window {
     in property <string> client-id;
     in property <string> settings-error: "";
     callback open-settings();
-    // Milestone 7 spike: runs the BLE test sequence (src/ble_spike.rs).
-    callback ble-test();
     callback save-settings();
     callback reset-settings();
+
+    // Board setup screen (BLE configuration of the board's WiFi and MQTT settings). Rust drives it
+    // through the BLE worker; see src/board_setup.rs.
+    in property <bool> ble-supported: false;
+    in-out property <bool> show-board-setup: false;
+    // A BLE command is running; buttons that start another one are disabled.
+    in property <bool> ble-busy: false;
+    in property <string> ble-status: "";
+    in property <string> ble-error: "";
+    in property <[BoardRow]> ble-boards: [];
+    in property <bool> board-connected: false;
+    in property <string> board-name: "";
+    // Firmware, settings source, WiFi/MQTT state and why the window is open, one per line.
+    in property <string> board-details: "";
+    in property <bool> board-wifi-pass-set: false;
+    in-out property <string> board-form-ssid;
+    in-out property <string> board-form-pass;
+    in-out property <bool> board-form-open-network: false;
+    in-out property <string> board-form-host;
+    in-out property <string> board-form-port;
+    in-out property <string> board-form-client-id;
+    // The board's answer to the last save.
+    in property <string> ble-result: "";
+    in property <bool> ble-result-ok: false;
+    // Non-empty after a saved broker change: offers to use the same broker in this app.
+    in property <string> sync-broker-text: "";
+    callback open-board-setup();
+    callback close-board-setup();
+    callback ble-scan();
+    callback ble-connect(id: string);
+    callback ble-save();
+    callback ble-disconnect();
+    callback sync-broker();
+    callback dismiss-sync-broker();
+
+    property <bool> main-page: !root.show-settings && !root.show-board-setup;
 
     // Commands are only useful when they can reach the board right now.
     property <bool> can-send: root.broker-ok && root.liveness == "online";
@@ -145,17 +187,17 @@ export component AppWindow inherits Window {
             padding: 0;
             vertical-stretch: 0;
             Text {
-                text: root.show-settings ? "Settings" : "ESP32 Relay";
+                text: root.show-settings ? "Settings" : root.show-board-setup ? "Board setup" : "ESP32 Relay";
                 font-size: 24px;
                 font-weight: 700;
                 vertical-alignment: center;
             }
-            if !root.show-settings: Button {
-                text: "BLE test";
+            if root.main-page && root.ble-supported: Button {
+                text: "Board setup";
                 horizontal-stretch: 0;
-                clicked => { root.ble-test(); }
+                clicked => { root.open-board-setup(); }
             }
-            if !root.show-settings: Button {
+            if root.main-page: Button {
                 text: "Settings";
                 horizontal-stretch: 0;
                 clicked => { root.open-settings(); }
@@ -282,7 +324,169 @@ export component AppWindow inherits Window {
             }
         }
 
-        if !root.show-settings: VerticalBox {
+        if root.show-board-setup: ScrollView {
+            vertical-stretch: 1;
+            VerticalBox {
+                padding: 0;
+                alignment: start;
+
+                if !root.board-connected: Text {
+                    text: "Configure the board's WiFi and MQTT broker over Bluetooth. First open its setup window: hold the IO0 button for 3 seconds until the LED blinks. It closes by itself 5 minutes after the last disconnect.";
+                    color: #757575;
+                    wrap: word-wrap;
+                }
+                if root.ble-status != "": Text {
+                    text: root.ble-status;
+                    wrap: word-wrap;
+                }
+                if root.ble-error != "": Text {
+                    text: root.ble-error;
+                    color: #c62828;
+                    wrap: word-wrap;
+                }
+                if root.ble-result != "": Text {
+                    text: root.ble-result;
+                    color: root.ble-result-ok ? #2e7d32 : #c62828;
+                    wrap: word-wrap;
+                }
+                if root.sync-broker-text != "": VerticalBox {
+                    padding: 0;
+                    Text {
+                        text: root.sync-broker-text;
+                        wrap: word-wrap;
+                    }
+                    HorizontalBox {
+                        padding: 0;
+                        Button {
+                            text: "Use it in this app";
+                            primary: true;
+                            clicked => { root.sync-broker(); }
+                        }
+                        Button {
+                            text: "Keep the app's broker";
+                            clicked => { root.dismiss-sync-broker(); }
+                        }
+                    }
+                }
+
+                if !root.board-connected: Button {
+                    text: "Scan for boards";
+                    enabled: !root.ble-busy;
+                    clicked => { root.ble-scan(); }
+                }
+                for board in root.board-connected ? [] : root.ble-boards: HorizontalBox {
+                    padding-left: 0;
+                    padding-right: 0;
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 1;
+                        Text {
+                            text: board.name;
+                            font-size: 16px;
+                        }
+                        Text {
+                            text: board.detail;
+                            font-size: 13px;
+                            color: #757575;
+                        }
+                    }
+                    Button {
+                        text: "Connect";
+                        horizontal-stretch: 0;
+                        enabled: !root.ble-busy;
+                        clicked => { root.ble-connect(board.id); }
+                    }
+                }
+
+                if root.board-connected: VerticalBox {
+                    padding: 0;
+                    Text {
+                        text: root.board-name;
+                        font-size: 18px;
+                        font-weight: 600;
+                    }
+                    Text {
+                        text: root.board-details;
+                        color: #757575;
+                        wrap: word-wrap;
+                    }
+
+                    Text {
+                        text: "WiFi";
+                        font-size: 18px;
+                        font-weight: 600;
+                    }
+                    Text { text: "Network name (SSID)"; }
+                    ssid-edit := LineEdit {
+                        text <=> root.board-form-ssid;
+                    }
+                    Text { text: "Password"; }
+                    pass-edit := LineEdit {
+                        text <=> root.board-form-pass;
+                        input-type: password;
+                        enabled: !root.board-form-open-network;
+                        placeholder-text: root.board-wifi-pass-set ? "Unchanged (the board's password can't be shown)" : "None set";
+                    }
+                    CheckBox {
+                        text: "Open network (no password)";
+                        checked <=> root.board-form-open-network;
+                    }
+
+                    Text {
+                        text: "MQTT broker";
+                        font-size: 18px;
+                        font-weight: 600;
+                    }
+                    Text { text: "Broker host (name or IPv4)"; }
+                    board-host-edit := LineEdit {
+                        text <=> root.board-form-host;
+                    }
+                    Text { text: "Port"; }
+                    board-port-edit := LineEdit {
+                        text <=> root.board-form-port;
+                        input-type: number;
+                    }
+                    Text { text: "Board's MQTT client ID"; }
+                    client-id-edit := LineEdit {
+                        text <=> root.board-form-client-id;
+                    }
+                    Text {
+                        text: "Saving restarts the board with the new settings. If they are wrong, it reopens its setup window by itself after 3 minutes without WiFi or MQTT.";
+                        color: #757575;
+                        wrap: word-wrap;
+                    }
+                    HorizontalBox {
+                        padding: 0;
+                        Button {
+                            text: "Save to board";
+                            primary: true;
+                            enabled: !root.ble-busy;
+                            clicked => {
+                                // Commit text the Android keyboard is still composing.
+                                ssid-edit.clear-focus();
+                                pass-edit.clear-focus();
+                                board-host-edit.clear-focus();
+                                board-port-edit.clear-focus();
+                                client-id-edit.clear-focus();
+                                root.ble-save();
+                            }
+                        }
+                        Button {
+                            text: "Disconnect";
+                            enabled: !root.ble-busy;
+                            clicked => { root.ble-disconnect(); }
+                        }
+                    }
+                }
+
+                Button {
+                    text: "Back";
+                    clicked => { root.close-board-setup(); }
+                }
+            }
+        }
+
+        if root.main-page: VerticalBox {
             padding: 0;
             alignment: start;
             vertical-stretch: 1;

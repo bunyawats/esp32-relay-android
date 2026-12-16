@@ -2,7 +2,7 @@
 pub mod ble;
 pub mod ble_protocol;
 #[cfg(target_os = "android")]
-mod ble_spike;
+mod board_setup;
 pub mod config;
 pub mod mqtt;
 pub mod protocol;
@@ -28,6 +28,9 @@ slint::include_modules!();
 pub enum Lifecycle {
     Paused,
     Resumed,
+    /// No longer visible (Android `Stop`). Pause alone also comes with system dialogs, such
+    /// as the permission and Bluetooth pairing dialogs.
+    Stopped,
 }
 
 /// Receives lifecycle changes on the UI thread.
@@ -67,6 +70,9 @@ struct App {
     generation: Arc<AtomicU64>,
     /// True between Pause and Resume, while no connection is held.
     paused: Cell<bool>,
+    /// The Board setup page and its BLE worker.
+    #[cfg(target_os = "android")]
+    board: RefCell<board_setup::BoardSetup>,
 }
 
 /// Creates the main window, starts the MQTT task, and runs the Slint event loop until the window
@@ -82,6 +88,8 @@ pub fn run(data_dir: Option<PathBuf>) -> Result<(), slint::PlatformError> {
         connection: RefCell::new(None),
         generation: Arc::new(AtomicU64::new(0)),
         paused: Cell::new(false),
+        #[cfg(target_os = "android")]
+        board: RefCell::default(),
     });
 
     {
@@ -101,23 +109,7 @@ pub fn run(data_dir: Option<PathBuf>) -> Result<(), slint::PlatformError> {
         window.on_reset_settings(move || app.reset_settings());
     }
     #[cfg(target_os = "android")]
-    {
-        let weak = window.as_weak();
-        window.on_ble_test(move || {
-            let Some(android) = ANDROID_APP.get().cloned() else {
-                return;
-            };
-            let weak = weak.clone();
-            ble_spike::start(android, move |line| {
-                let weak = weak.clone();
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(window) = weak.upgrade() {
-                        window.set_info_text(format!("BLE: {line}").into());
-                    }
-                });
-            });
-        });
-    }
+    board_setup::install(&window, &app);
     APP.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&app)));
 
     {
@@ -126,6 +118,7 @@ pub fn run(data_dir: Option<PathBuf>) -> Result<(), slint::PlatformError> {
             *handler.borrow_mut() = Some(Box::new(move |event| match event {
                 Lifecycle::Paused => app.pause(),
                 Lifecycle::Resumed => app.resume(),
+                Lifecycle::Stopped => app.stopped(),
             }));
         });
     }
@@ -190,6 +183,12 @@ impl App {
             window.set_broker_text("Paused".into());
             window.set_liveness("unknown".into());
         }
+    }
+
+    /// No longer visible: stop Bluetooth. MQTT was already dropped on Pause.
+    fn stopped(&self) {
+        #[cfg(target_os = "android")]
+        board_setup::stop(self);
     }
 
     /// Back in the foreground: reconnect and show "unknown" until fresh status arrives. The
@@ -510,6 +509,7 @@ fn android_main(app: slint::android::AndroidApp) {
         match event {
             PollEvent::Main(MainEvent::Pause) => on_lifecycle(Lifecycle::Paused),
             PollEvent::Main(MainEvent::Resume { .. }) => on_lifecycle(Lifecycle::Resumed),
+            PollEvent::Main(MainEvent::Stop) => on_lifecycle(Lifecycle::Stopped),
             _ => {}
         }
     };
