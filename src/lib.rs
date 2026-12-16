@@ -1,6 +1,7 @@
-pub mod config;
+pub mod ble_protocol;
 #[cfg(target_os = "android")]
 mod ble_spike;
+pub mod config;
 pub mod mqtt;
 pub mod protocol;
 pub mod settings;
