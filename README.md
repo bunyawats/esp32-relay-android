@@ -1,8 +1,10 @@
 # esp32-relay-android
 
-An Android app, written entirely in Rust, that controls an ESP32 relay board over MQTT. There is no
-Kotlin or Java: the UI is [Slint](https://slint.dev) markup rendered natively, and MQTT runs on
-[rumqttc](https://github.com/bytebeamio/rumqttc) with tokio.
+An Android app, written entirely in Rust, that controls an ESP32 relay board over MQTT and sets up
+the board's WiFi and broker over Bluetooth LE. There is no Kotlin or Java: the UI is
+[Slint](https://slint.dev) markup rendered natively, MQTT runs on
+[rumqttc](https://github.com/bytebeamio/rumqttc) with tokio, and Bluetooth on
+[android-ble](https://crates.io/crates/android-ble).
 
 The board runs the firmware from
 [bunyawats/esp32-mqtt-4-relay](https://github.com/bunyawats/esp32-mqtt-4-relay), which defines the
@@ -24,6 +26,26 @@ MQTT contract this app follows.
 - A Settings screen for relay names and icons and for the broker host, port and topic names, saved
   in the app's internal storage.
 - Disconnects when the app goes to the background and reconnects when it comes back.
+- A Board setup screen that changes the board's WiFi network, password and MQTT broker over
+  Bluetooth, without reflashing it. See [Board setup](#board-setup).
+
+## Board setup
+
+The board only accepts Bluetooth configuration while its setup window is open:
+
+1. Hold the board's **IO0** button for 3 seconds until the LED blinks. (A board that can't reach
+   WiFi or the broker for 3 minutes opens the window by itself.)
+2. In the app, tap **Board setup**, then **Scan for boards**. The board shows up as
+   `relay-setup-XXXX`. The first time, Android asks for the Nearby devices and Location
+   permissions; both are needed to see the board.
+3. Tap **Connect**. The first time, Android asks for the board's 6-digit passkey (`ble_passkey` in
+   the firmware's `cfg.toml`).
+4. Edit the fields and tap **Save to board**. Only the fields you changed are sent; leave the
+   password empty to keep the current one. The board restarts with the new settings.
+
+If you changed the broker host or port, the app offers to switch its own broker to match. A board
+given wrong WiFi or broker settings reopens its setup window by itself after 3 minutes, so it can
+always be fixed from the app.
 
 ## MQTT topics
 
@@ -39,7 +61,7 @@ All topic names can be changed in `cfg.toml` or on the Settings screen.
 ## Requirements
 
 - macOS or Linux as the build machine (these steps were written on an Apple Silicon Mac).
-- An arm64 Android phone (Android 8.0 / API 26 or newer) with USB debugging enabled.
+- An arm64 Android phone (Android 12 / API 31 or newer) with Bluetooth LE and USB debugging enabled.
 - An MQTT broker on your network (for example Mosquitto) and the relay board running the firmware
   above.
 
@@ -109,8 +131,8 @@ adb logcat -s esp32relay:V RustStdoutStderr:V             # app logs
 
 ## Tests
 
-The MQTT contract (topics, status parsing, the online/offline rule) and the settings code have no
-Android dependencies, so they run on the build machine:
+The MQTT contract (topics, status parsing, the online/offline rule), the Bluetooth configuration
+contract and the settings code have no Android dependencies, so they run on the build machine:
 
 ```bash
 cargo test
@@ -132,6 +154,11 @@ mosquitto_pub -h mqtt-broker.local -t esp32/relay/1 -m toggle   # the app should
   powered and on WiFi; it publishes `online` again when it reconnects.
 - **Two apps keep kicking each other off:** each install gets its own client ID, saved in
   `files/settings.json`. Don't reuse the firmware's client ID.
+- **Board setup finds no boards:** the setup window is closed (hold IO0 for 3 s again; it also
+  closes after a save and 5 minutes after the last disconnect), or the Location permission was
+  denied. Android hides Bluetooth scan results from apps without it.
+- **Connect fails after the board was reflashed:** reflashing erases the board's pairing. Tap
+  Connect again; if it still fails, remove `relay-setup-XXXX` under Android's Bluetooth settings.
 - **Inspect the saved settings:**
 
   ```bash
@@ -146,6 +173,9 @@ mosquitto_pub -h mqtt-broker.local -t esp32/relay/1 -m toggle   # the app should
 | `src/settings.rs` | User settings, validation, atomic JSON save/load (unit-tested) |
 | `src/config.rs` | `cfg.toml` defaults and client ID generation |
 | `src/mqtt.rs` | MQTT task: rumqttc event loop, liveness watchdog |
+| `src/ble_protocol.rs` | Bluetooth configuration contract: `info`/`result` parsing, building and validating the settings write (unit-tested) |
+| `src/ble.rs` | Bluetooth worker: permissions, scan, connect and pair, read and write |
+| `src/board_setup.rs` | The Board setup screen's logic |
 | `src/lib.rs` | Slint glue and the `android_main` entry point, lifecycle handling |
 | `ui/app-window.slint` | The UI |
 
