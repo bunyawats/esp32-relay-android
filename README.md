@@ -29,6 +29,28 @@ MQTT contract this app follows.
 - A Board setup screen that changes the board's WiFi network, password and MQTT broker over
   Bluetooth, without reflashing it. See [Board setup](#board-setup).
 
+## Topology
+
+```mermaid
+flowchart TB
+    subgraph lan["Home WiFi / LAN"]
+        broker["<b>MQTT broker</b><br/>e.g. Mosquitto<br/>mqtt-broker.local:1883"]
+        app["<b>Android phone</b><br/>esp32-relay-android<br/>MQTT client + BLE client"]
+        board["<b>ESP32 relay board</b><br/>esp32-mqtt-4-relay<br/>MQTT client + BLE setup service"]
+    end
+    relays["Relays<br/>lamp, fan, ..."]
+
+    app <-->|"MQTT<br/>sends commands, receives status"| broker
+    broker <-->|"MQTT<br/>receives commands, sends status"| board
+    app <-.->|"Bluetooth LE<br/>board setup only"| board
+    board --> relays
+```
+
+- **Relay control always goes through the broker.** The app and the board never talk to each other
+  directly over WiFi. See [MQTT topics](#mqtt-topics) for the messages.
+- **Bluetooth is only for [board setup](#board-setup).** It connects the phone straight to the board,
+  so it works even when the board can't reach WiFi or the broker.
+
 ## Board setup
 
 The board only accepts Bluetooth configuration while its setup window is open:
