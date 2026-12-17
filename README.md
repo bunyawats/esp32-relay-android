@@ -14,14 +14,18 @@ MQTT contract this app follows.
   <tr>
     <th>Relays</th>
     <th>Settings</th>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshot.png" alt="Main screen with the board online: Lamp shown as a lit light bulb and Fan as an electric fan, both on, each with On, Off and Toggle buttons, and Board setup and Settings buttons at the top" width="300"></td>
+    <td><img src="docs/screenshot-settings.png" alt="Settings screen with a name and icon for each relay, the broker host and port, and the MQTT topic names" width="300"></td>
+  </tr>
+  <tr>
     <th>Board setup: scan</th>
     <th>Board setup: configure</th>
   </tr>
   <tr>
-    <td><img src="docs/screenshot.png" alt="Main screen with the board online: Lamp shown as a lit light bulb and Fan as an electric fan, both on, each with On, Off and Toggle buttons, and Board setup and Settings buttons at the top" width="200"></td>
-    <td><img src="docs/screenshot-settings.png" alt="Settings screen with a name and icon for each relay, the broker host and port, and the MQTT topic names" width="200"></td>
-    <td><img src="docs/screenshot-board-setup.png" alt="Board setup screen explaining how to open the board's setup window, with a Scan for boards button" width="200"></td>
-    <td><img src="docs/screenshot-board-config.png" alt="Board setup screen connected to a board over Bluetooth, showing the board's state and fields for its WiFi network, password, MQTT broker host, port and client ID, with Save to board and Disconnect buttons" width="200"></td>
+    <td><img src="docs/screenshot-board-setup.png" alt="Board setup screen explaining how to open the board's setup window, with a Scan for boards button" width="300"></td>
+    <td><img src="docs/screenshot-board-config.png" alt="Board setup screen connected to a board over Bluetooth, showing the board's state and fields for its WiFi network, password, MQTT broker host, port and client ID, with Save to board and Disconnect buttons" width="300"></td>
   </tr>
 </table>
 
