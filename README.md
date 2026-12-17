@@ -10,7 +10,18 @@ The board runs the firmware from
 [bunyawats/esp32-mqtt-4-relay](https://github.com/bunyawats/esp32-mqtt-4-relay), which defines the
 MQTT contract this app follows.
 
-<img src="docs/screenshot.png" alt="The app with the board online: Lamp shown as a lit light bulb and Fan as a toggle switch, both on, each with On, Off and Toggle buttons" width="360">
+<table>
+  <tr>
+    <th>Relays</th>
+    <th>Settings</th>
+    <th>Board setup</th>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshot.png" alt="Main screen with the board online: Lamp shown as a lit light bulb and Fan as an electric fan, both on, each with On, Off and Toggle buttons, and Board setup and Settings buttons at the top" width="260"></td>
+    <td><img src="docs/screenshot-settings.png" alt="Settings screen with a name and icon for each relay, the broker host and port, and the MQTT topic names" width="260"></td>
+    <td><img src="docs/screenshot-board-setup.png" alt="Board setup screen explaining how to open the board's setup window, with a Scan for boards button" width="260"></td>
+  </tr>
+</table>
 
 ## Features
 
