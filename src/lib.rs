@@ -57,6 +57,8 @@ pub fn on_lifecycle(event: Lifecycle) {
 struct Connection {
     handle: MqttHandle,
     topics: Topics,
+    /// `host:port`, shown with broker errors so a stale or mistyped host is visible.
+    broker: String,
 }
 
 /// UI-thread state shared by the Slint callbacks.
@@ -224,13 +226,8 @@ impl App {
                 return;
             }
         };
-        window.set_broker_text(
-            format!(
-                "Connecting to {}:{}…",
-                settings.broker_host, settings.broker_port
-            )
-            .into(),
-        );
+        let broker = format!("{}:{}", settings.broker_host, settings.broker_port);
+        window.set_broker_text(format!("Connecting to {broker}…").into());
         let topics = settings.topics.clone();
 
         let current = Arc::clone(&self.generation);
@@ -255,7 +252,13 @@ impl App {
             }
         });
         match spawned {
-            Ok(handle) => *self.connection.borrow_mut() = Some(Connection { handle, topics }),
+            Ok(handle) => {
+                *self.connection.borrow_mut() = Some(Connection {
+                    handle,
+                    topics,
+                    broker,
+                });
+            }
             Err(e) => {
                 log::error!("Failed to start MQTT task: {e}");
                 window.set_broker_text(format!("Failed to start MQTT task: {e}").into());
@@ -423,7 +426,12 @@ impl App {
             }
             MqttEvent::BrokerError(e) => {
                 window.set_broker_ok(false);
-                window.set_broker_text(format!("Broker: {e} (retrying)").into());
+                let broker = self
+                    .connection
+                    .borrow()
+                    .as_ref()
+                    .map_or_else(|| "broker".to_owned(), |c| c.broker.clone());
+                window.set_broker_text(format!("{broker}: {e} (retrying)").into());
             }
             MqttEvent::Status(status) => self.apply_status(&window, &status),
             MqttEvent::BadStatus(e) => {
